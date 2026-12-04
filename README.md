@@ -9,8 +9,9 @@
 ## التشغيل السريع
 
 ```bash
+# ضع DATABASE_URL و DIRECT_URL في .env أولاً (Supabase أو PostgreSQL محلي)
 npm install
-npx prisma db push
+npm run db:deploy
 npm run db:seed
 npm run dev
 ```
@@ -71,7 +72,7 @@ npm run db:reset
 المستودع (Prisma)
    │
    ▼
-SQLite (تطوير) / PostgreSQL (إنتاج)
+SQLite (سابقاً) / PostgreSQL — Supabase (الآن)
 ```
 
 ### الوحدات
@@ -209,46 +210,40 @@ GET    /api/realtime/stream
 
 ## النشر على Vercel مع Supabase
 
-Vercel لا يحتفظ بملف SQLite بين عمليات النشر، لذلك الإنتاج يحتاج PostgreSQL (Supabase).
+> **خطأ `An error occurred in the Server Components render` على Vercel** يعني غالباً أن التطبيق يحاول الوصول إلى قاعدة بيانات غير موجودة. Vercel لا يحتفظ بملف SQLite، لذلك يجب استخدام PostgreSQL (Supabase) وضبط متغيرات البيئة. المشروع الآن مهيأ بالكامل لـ PostgreSQL.
 
 ### ١. إنشاء قاعدة Supabase
 
 1. أنشئ مشروعاً جديداً على [supabase.com](https://supabase.com).
-2. من **Project Settings → Database** انسخ:
-   - **Connection string → URI** (Pooler / Transaction mode، المنفذ `6543`) → `DATABASE_URL`
-   - **Connection string → URI** (Direct connection، المنفذ `5432`) → `DIRECT_URL`
+2. من **Project Settings → Database → Connection string** انسخ:
+   - **Pooler / Transaction mode** (المنفذ `6543`) → `DATABASE_URL`
+   - **Direct connection** (المنفذ `5432`) → `DIRECT_URL`
 3. استبدل `[YOUR-PASSWORD]` بكلمة مرور قاعدة البيانات.
 
-### ٢. تحويل Prisma إلى PostgreSQL
+### ٢. تطبيق الجداول وزرع القائمة
 
-في `prisma/schema.prisma`:
-
-```prisma
-datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
-}
-```
-
-ثم أنشئ الجداول وازرع القائمة:
+من جهازك، وبعد وضع الرابطين في `.env`:
 
 ```bash
-npx prisma migrate dev --name init
-npm run db:seed
+npm run db:deploy   # ينفّذ prisma migrate deploy
+npm run db:seed     # يزرع 107 أصناف + الحسابات + الطلبات التجريبية
 ```
 
-### ٣. النشر على Vercel
+> ملفات الترحيل جاهزة في `prisma/migrations/`، لذا لا حاجة لـ `migrate dev`.
+
+### ٣. إعداد Vercel
 
 1. اربط مستودع GitHub بالمشروع في [vercel.com/new](https://vercel.com/new).
-2. أضف متغيرات البيئة في **Settings → Environment Variables**:
+2. أضف متغيرات البيئة في **Settings → Environment Variables** لكل من Production و Preview:
    - `DATABASE_URL` (رابط Pooler)
    - `DIRECT_URL` (رابط Direct)
-   - `SESSION_SECRET` (قيمة عشوائية طويلة)
-3. أمر البناء الافتراضي `npm run build` كافٍ. أضف `prisma generate` تلقائياً عبر `postinstall` إن لزم.
-4. بعد أول نشر شغّل `npm run db:seed` مرة واحدة من جهازك مع متغيرات Supabase، أو أنشئ سكربت ترحيل/زرع منفصل.
+   - `SESSION_SECRET` (اختياري حالياً)
+3. أعد النشر: **Deployments → ⋯ → Redeploy** أو ادفع commit جديداً.
+4. `postinstall` يشغّل `prisma generate` تلقائياً وقت البناء.
 
-> المخطط لا يستخدم ميزات خاصة بـ SQLite، والمبالغ أعداد صحيحة، والحالات نصوص ثابتة — لذا الانتقال لا يتطلب تغيير منطق التطبيق.
+> ⚠️ **الصور المرفوعة:** مجلد `public/uploads` غير دائم على Vercel. لرفع صور الأصناف في الإنتاج استخدم **Supabase Storage** أو Cloudinary. الصور المرفقة مع المشروع في `public/images` تعمل بشكل طبيعي.
+
+> ملاحظة: المخطط والمبالغ والأعداد الصحيحة والحالات النصية متوافقة مع PostgreSQL دون تغيير منطق التطبيق.
 
 ---
 

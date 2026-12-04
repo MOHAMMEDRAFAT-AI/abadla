@@ -7,8 +7,10 @@
     "build": "next build",
     "start": "next start",
     "db:push": "prisma db push",
+    "db:deploy": "prisma migrate deploy",
     "db:seed": "node prisma/seed.mjs",
     "db:reset": "prisma db push --force-reset && node prisma/seed.mjs",
+    "postinstall": "prisma generate",
     "test": "node --test tests/*.test.mjs"
   },
   "prisma": {
