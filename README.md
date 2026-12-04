@@ -240,6 +240,9 @@ npm run db:seed     # يزرع 107 أصناف + الحسابات + الطلبا�
    - `SESSION_SECRET` (اختياري حالياً)
 3. أعد النشر: **Deployments → ⋯ → Redeploy** أو ادفع commit جديداً.
 4. `postinstall` يشغّل `prisma generate` تلقائياً وقت البناء.
+5. بعد النشر افتح `/api/health` للتأكد: يجب أن يظهر `"database": "connected"` و`"menuItems": 107`.
+
+> إن ظهر `"database": "unreachable"` فراجع متغيرات البيئة، وإن ظهرت `menuItems: 0` شغّل `npm run db:deploy && npm run db:seed`.
 
 > ⚠️ **الصور المرفوعة:** مجلد `public/uploads` غير دائم على Vercel. لرفع صور الأصناف في الإنتاج استخدم **Supabase Storage** أو Cloudinary. الصور المرفقة مع المشروع في `public/images` تعمل بشكل طبيعي.
 
