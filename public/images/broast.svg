@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="بروست">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#261D16"/>
+      <stop offset="1" stop-color="#171310"/>
+    </linearGradient>
+    <linearGradient id="crust" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F0B45A"/>
+      <stop offset="1" stop-color="#C1742C"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <g opacity=".08" stroke="#E9A93A" stroke-width="2">
+    <path d="M0 100h800M0 220h800M0 340h800M0 460h800"/>
+  </g>
+  <ellipse cx="400" cy="330" rx="240" ry="160" fill="#F7F1E4"/>
+  <ellipse cx="400" cy="330" rx="214" ry="138" fill="#E8DDCA"/>
+  <g>
+    <path d="M250 300c-8-58 30-104 92-104 54 0 86 30 88 76 2 44-28 78-76 84-48 6-96-8-104-56z" fill="url(#crust)"/>
+    <path d="M470 260c46-24 96-4 108 44 10 42-18 82-64 88-44 6-80-24-82-66-2-26 12-50 38-66z" fill="url(#crust)"/>
+    <path d="M300 400c-26-40 4-84 52-88 44-4 76 26 76 66 0 42-34 72-76 68-24-2-40-20-52-46z" fill="#D68A36"/>
+    <path d="M500 400c0-34 28-58 62-58s60 24 60 58-26 56-60 56-62-22-62-56z" fill="#D68A36"/>
+  </g>
+  <g fill="#8C4A1E" opacity=".55">
+    <circle cx="300" cy="250" r="5"/><circle cx="340" cy="232" r="4"/><circle cx="356" cy="282" r="5"/>
+    <circle cx="520" cy="286" r="5"/><circle cx="552" cy="312" r="4"/><circle cx="352" cy="378" r="5"/>
+    <circle cx="410" cy="400" r="4"/><circle cx="540" cy="404" r="5"/>
+  </g>
+  <g fill="#F7F1E4" opacity=".5">
+    <circle cx="322" cy="300" r="2"/><circle cx="536" cy="342" r="2"/><circle cx="386" cy="420" r="2"/>
+  </g>
+  <path d="M170 400c30-26 62-34 92-24" stroke="#3F6B4F" stroke-width="12" stroke-linecap="round"/>
+  <circle cx="640" cy="430" r="38" fill="#F7F1E4"/>
+  <circle cx="640" cy="430" r="24" fill="#F0E6D3"/>
+  <circle cx="640" cy="430" r="9" fill="#3F6B4F"/>
+</svg>

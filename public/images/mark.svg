@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="شاورما العبادلة">
+  <rect width="64" height="64" rx="18" fill="#E9A93A"/>
+  <path d="M32 12c6 8 3 12 0 15-3-3-6-7 0-15z" fill="#9E2B2B"/>
+  <path d="M22 27h20v6H22z" fill="#171310"/>
+  <path d="M20 37h24v4H20z" fill="#171310"/>
+  <path d="M24 45h16v4H24z" fill="#171310"/>
+  <path d="M32 12v40" stroke="#171310" stroke-width="2" opacity=".2"/>
+</svg>

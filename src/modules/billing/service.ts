@@ -1,0 +1,430 @@
+import "server-only";
+import { db } from "@/lib/db";
+import { AppError } from "@/lib/http";
+import { ORDER_STATUS } from "@/lib/constants";
+import { priceLines, type CreateOrderItemInput } from "@/modules/ordering/service";
+import type { SessionUser } from "@/lib/auth";
+import type { CashierOrderDetail, CashierOrderSummary } from "./types";
+
+export type { CashierOrderDetail, CashierOrderSummary } from "./types";
+
+export async function getQueue(branchId: string, status?: string): Promise<CashierOrderSummary[]> {
+  const orders = await db.order.findMany({
+    where: {
+      branchId,
+      ...(status ? { status } : { status: { in: [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED] } })
+    },
+    orderBy: [{ createdAt: "asc" }],
+    include: {
+      table: true,
+      invoice: { select: { totalMinor: true, version: true, _count: { select: { items: true } } } }
+    }
+  });
+
+  return orders.map((order) => ({
+    id: order.id,
+    orderNumber: order.orderNumber,
+    tableNumber: order.table.number,
+    status: order.status,
+    createdAt: order.createdAt.toISOString(),
+    totalMinor: order.invoice?.totalMinor ?? 0,
+    itemsCount: order.invoice?._count.items ?? 0,
+    note: order.note,
+    version: order.invoice?.version ?? 1
+  }));
+}
+
+export async function getCashierOrder(branchId: string, orderId: string): Promise<CashierOrderDetail> {
+  const order = await db.order.findFirst({
+    where: { id: orderId, branchId },
+    include: {
+      table: true,
+      items: { include: { options: true } },
+      invoice: {
+        include: {
+          confirmedBy: { select: { name: true } },
+          items: { include: { options: true }, orderBy: [{ sortOrder: "asc" }, { id: "asc" }] }
+        }
+      }
+    }
+  });
+
+  if (!order) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+
+  return {
+    order: {
+      id: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
+      note: order.note,
+      createdAt: order.createdAt.toISOString(),
+      confirmedAt: order.confirmedAt?.toISOString() ?? null,
+      deliveredAt: order.deliveredAt?.toISOString() ?? null,
+      tableNumber: order.table.number,
+      tableLabel: order.table.label,
+      publicToken: order.publicToken
+    },
+    originalItems: order.items.map((item) => ({
+      id: item.id,
+      menuItemId: item.menuItemId,
+      name: item.nameSnapshot,
+      unitPriceMinor: item.unitPriceMinor,
+      quantity: item.quantity,
+      lineTotalMinor: item.lineTotalMinor,
+      note: item.note,
+      options: item.options.map((o) => ({
+        id: o.id,
+        optionId: o.optionId,
+        name: o.nameSnapshot,
+        groupName: o.groupNameSnapshot,
+        priceDeltaMinor: o.priceDeltaMinor
+      }))
+    })),
+    invoice: order.invoice
+      ? {
+          id: order.invoice.id,
+          status: order.invoice.status,
+          subtotalMinor: order.invoice.subtotalMinor,
+          totalMinor: order.invoice.totalMinor,
+          note: order.invoice.note,
+          version: order.invoice.version,
+          lockedAt: order.invoice.lockedAt?.toISOString() ?? null,
+          issuedAt: order.invoice.issuedAt?.toISOString() ?? null,
+          confirmedByName: order.invoice.confirmedBy?.name ?? null,
+          items: order.invoice.items.map((item) => ({
+            id: item.id,
+            menuItemId: item.menuItemId,
+            name: item.nameSnapshot,
+            unitPriceMinor: item.unitPriceMinor,
+            quantity: item.quantity,
+            lineTotalMinor: item.lineTotalMinor,
+            note: item.note,
+            source: item.source,
+            options: item.options.map((o) => ({
+              id: o.id,
+              optionId: o.optionId,
+              name: o.nameSnapshot,
+              groupName: o.groupNameSnapshot,
+              priceDeltaMinor: o.priceDeltaMinor
+            }))
+          }))
+        }
+      : null
+  };
+}
+
+// نطابق الأصل بالصنف والخيارات فقط — تعديل الملاحظة لا يحوّل البند إلى «أضافه الكاشير»
+function lineKey(menuItemId: string, optionIds: string[]) {
+  return `${menuItemId}|${[...optionIds].sort().join(",")}`;
+}
+
+export async function updateInvoice(
+  branchId: string,
+  orderId: string,
+  actor: SessionUser,
+  input: { items: CreateOrderItemInput[]; note?: string | null }
+) {
+  // نقرأ الطلب الأصلي لحفظ أسعار الزبون وقت الطلب (لقطات الأسعار)
+  const originalOrder = await db.order.findFirst({
+    where: { id: orderId, branchId },
+    include: { items: { include: { options: true } } }
+  });
+  if (!originalOrder) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+
+  const originalPrices = new Map<string, number>();
+  const originalSignatures = new Set<string>();
+  const originalQuantities = new Map<string, number>();
+  for (const item of originalOrder.items) {
+    const key = lineKey(
+      item.menuItemId,
+      item.options.map((o) => o.optionId ?? "").filter(Boolean)
+    );
+    originalPrices.set(key, item.unitPriceMinor);
+    originalSignatures.add(key);
+    originalQuantities.set(key, (originalQuantities.get(key) ?? 0) + item.quantity);
+  }
+
+  const lines = await priceLines(branchId, input.items, {
+    allowedUnavailableKeys: originalSignatures,
+    maxQuantityByKey: originalQuantities
+  });
+  // البنود الأصلية تحتفظ بسعرها القديم؛ البنود المضافة تُسعَّر بسعر القائمة الحالي
+  for (const line of lines) {
+    const key = lineKey(line.menuItemId, line.options.map((o) => o.optionId));
+    const originalPrice = originalPrices.get(key);
+    if (originalPrice !== undefined) {
+      line.unitPriceMinor = originalPrice;
+      line.lineTotalMinor = originalPrice * line.quantity;
+    }
+  }
+
+  const subtotal = lines.reduce((sum, l) => sum + l.lineTotalMinor, 0);
+  const note = input.note?.trim().slice(0, 500) || null;
+
+  const invoice = await db.$transaction(async (tx) => {
+    // نقرأ داخل المعاملة حتى لا يتسلل تعديل بعد اعتماد الفاتورة
+    const current = await tx.order.findFirst({
+      where: { id: orderId, branchId },
+      include: { invoice: true, items: { include: { options: true } } }
+    });
+    if (!current || !current.invoice) throw new AppError("الفاتورة غير موجودة", 404, "NOT_FOUND");
+    if (current.status !== ORDER_STATUS.PENDING || current.invoice.lockedAt) {
+      throw new AppError("لا يمكن تعديل فاتورة معتمدة", 409, "INVOICE_LOCKED");
+    }
+
+    // تحديد أي البنود أصلية من الزبون وأيها أضافها الكاشير
+    const originalKeys = new Map<string, number>();
+    for (const item of current.items) {
+      const key = lineKey(
+        item.menuItemId,
+        item.options.map((o) => o.optionId ?? "").filter(Boolean)
+      );
+      originalKeys.set(key, (originalKeys.get(key) ?? 0) + item.quantity);
+    }
+
+    const sources: string[] = [];
+    for (const line of lines) {
+      const key = lineKey(line.menuItemId, line.options.map((o) => o.optionId));
+      const remaining = originalKeys.get(key) ?? 0;
+      if (remaining > 0) {
+        originalKeys.set(key, Math.max(0, remaining - line.quantity));
+        sources.push("CUSTOMER");
+      } else {
+        sources.push("CASHIER_ADDED");
+      }
+    }
+
+    // حارس ذرّي: لا نحدّث إلا فاتورة ما زالت مفتوحة
+    const changed = await tx.invoice.updateMany({
+      where: { id: current.invoice.id, lockedAt: null },
+      data: {
+        subtotalMinor: subtotal,
+        totalMinor: subtotal - current.invoice.discountMinor,
+        note,
+        version: { increment: 1 }
+      }
+    });
+    if (changed.count !== 1) {
+      throw new AppError("لا يمكن تعديل فاتورة معتمدة", 409, "INVOICE_LOCKED");
+    }
+
+    await tx.invoiceItem.deleteMany({ where: { invoiceId: current.invoice.id } });
+
+    for (const [index, line] of lines.entries()) {
+      await tx.invoiceItem.create({
+        data: {
+          invoiceId: current.invoice.id,
+          menuItemId: line.menuItemId,
+          nameSnapshot: line.name,
+          unitPriceMinor: line.unitPriceMinor,
+          quantity: line.quantity,
+          note: line.note,
+          lineTotalMinor: line.lineTotalMinor,
+          source: sources[index],
+          sortOrder: index,
+          options: {
+            create: line.options.map((o) => ({
+              optionId: o.optionId,
+              groupNameSnapshot: o.groupName,
+              nameSnapshot: o.name,
+              priceDeltaMinor: o.priceDeltaMinor
+            }))
+          }
+        }
+      });
+    }
+
+    const updated = await tx.invoice.findUniqueOrThrow({ where: { id: current.invoice.id } });
+
+    await tx.invoiceEdit.create({
+      data: {
+        invoiceId: updated.id,
+        actorUserId: actor.id,
+        action: "ITEMS_UPDATED",
+        payloadJson: JSON.stringify({
+          totalMinor: subtotal,
+          items: lines.map((l) => ({
+            name: l.name,
+            quantity: l.quantity,
+            unitPriceMinor: l.unitPriceMinor
+          }))
+        })
+      }
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actor.id,
+        entityType: "Invoice",
+        entityId: updated.id,
+        action: "INVOICE_UPDATED",
+        beforeJson: JSON.stringify({ totalMinor: current.invoice.totalMinor }),
+        afterJson: JSON.stringify({ totalMinor: subtotal })
+      }
+    });
+
+    return updated;
+  }, { maxWait: 5000, timeout: 20000 });
+
+  return { version: invoice.version, totalMinor: invoice.totalMinor };
+}
+
+export async function confirmOrder(
+  branchId: string,
+  orderId: string,
+  actor: SessionUser
+) {
+  const result = await db.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: orderId, branchId },
+      include: { invoice: { include: { items: true } } }
+    });
+    if (!order) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+    if (!order.invoice) throw new AppError("الفاتورة غير موجودة", 404, "NOT_FOUND");
+    if (order.status !== ORDER_STATUS.PENDING || order.invoice.lockedAt) {
+      throw new AppError("تم تأكيد هذا الطلب مسبقاً", 409, "ALREADY_CONFIRMED");
+    }
+    if (order.invoice.items.length === 0) {
+      throw new AppError("لا يمكن تأكيد فاتورة فارغة", 422, "EMPTY_INVOICE");
+    }
+
+    const subtotal = order.invoice.items.reduce((sum, item) => sum + item.lineTotalMinor, 0);
+    const total = subtotal - order.invoice.discountMinor;
+    const now = new Date();
+
+    const changed = await tx.order.updateMany({
+      where: { id: orderId, status: ORDER_STATUS.PENDING },
+      data: { status: ORDER_STATUS.CONFIRMED, confirmedAt: now }
+    });
+    if (changed.count !== 1) {
+      throw new AppError("تم تأكيد هذا الطلب مسبقاً", 409, "ALREADY_CONFIRMED");
+    }
+
+    await tx.invoice.update({
+      where: { id: order.invoice.id },
+      data: {
+        status: "ISSUED",
+        subtotalMinor: subtotal,
+        totalMinor: total,
+        issuedAt: now,
+        lockedAt: now,
+        confirmedByUserId: actor.id
+      }
+    });
+
+    await tx.invoiceEdit.create({
+      data: {
+        invoiceId: order.invoice.id,
+        actorUserId: actor.id,
+        action: "CONFIRMED",
+        payloadJson: JSON.stringify({ totalMinor: total, confirmedBy: actor.name })
+      }
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actor.id,
+        entityType: "Order",
+        entityId: orderId,
+        action: "ORDER_CONFIRMED",
+        beforeJson: JSON.stringify({ status: ORDER_STATUS.PENDING }),
+        afterJson: JSON.stringify({ status: ORDER_STATUS.CONFIRMED, totalMinor: total })
+      }
+    });
+
+    return { totalMinor: total };
+  });
+
+  return result;
+}
+
+export async function deliverOrder(branchId: string, orderId: string, actor: SessionUser) {
+  return db.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: orderId, branchId },
+      include: { invoice: true }
+    });
+    if (!order) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+    if (order.status === ORDER_STATUS.DELIVERED) {
+      throw new AppError("تم تسليم هذا الطلب مسبقاً", 409, "ALREADY_DELIVERED");
+    }
+    if (order.status !== ORDER_STATUS.CONFIRMED) {
+      throw new AppError("لا يمكن تسليم طلب لم يتم تأكيده", 409, "NOT_CONFIRMED");
+    }
+
+    const now = new Date();
+    const changed = await tx.order.updateMany({
+      where: { id: orderId, status: ORDER_STATUS.CONFIRMED },
+      data: {
+        status: ORDER_STATUS.DELIVERED,
+        deliveredAt: now,
+        deliveredByUserId: actor.id
+      }
+    });
+    if (changed.count !== 1) {
+      throw new AppError("تم تسليم هذا الطلب مسبقاً", 409, "ALREADY_DELIVERED");
+    }
+
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actor.id,
+        entityType: "Order",
+        entityId: orderId,
+        action: "ORDER_DELIVERED",
+        beforeJson: JSON.stringify({ status: ORDER_STATUS.CONFIRMED }),
+        afterJson: JSON.stringify({ status: ORDER_STATUS.DELIVERED })
+      }
+    });
+
+    return { deliveredAt: now.toISOString() };
+  });
+}
+
+export async function getReceipt(branchId: string, orderId: string) {
+  const order = await db.order.findFirst({
+    where: { id: orderId, branchId },
+    include: {
+      table: true,
+      branch: true,
+      invoice: {
+        include: {
+          confirmedBy: { select: { name: true } },
+          items: {
+            include: { options: true },
+            orderBy: [{ sortOrder: "asc" }, { id: "asc" }]
+          }
+        }
+      }
+    }
+  });
+  if (!order) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+  if (!order.invoice || order.invoice.status !== "ISSUED") {
+    throw new AppError("لا يمكن طباعة فاتورة غير معتمدة", 409, "NOT_ISSUED");
+  }
+  return order;
+}
+
+export async function getDashboardStats(branchId: string) {
+  // بداية اليوم بتوقيت الرياض (UTC+3 ثابت)
+  const riyadhNow = new Date(Date.now() + 3 * 60 * 60 * 1000);
+  const startOfDay = new Date(
+    Date.UTC(
+      riyadhNow.getUTCFullYear(),
+      riyadhNow.getUTCMonth(),
+      riyadhNow.getUTCDate()
+    ) - 3 * 60 * 60 * 1000
+  );
+
+  const [pending, confirmed, deliveredToday] = await Promise.all([
+    db.order.count({ where: { branchId, status: ORDER_STATUS.PENDING } }),
+    db.order.count({ where: { branchId, status: ORDER_STATUS.CONFIRMED } }),
+    db.order.count({
+      where: {
+        branchId,
+        status: ORDER_STATUS.DELIVERED,
+        deliveredAt: { gte: startOfDay }
+      }
+    })
+  ]);
+  return { pending, confirmed, deliveredToday };
+}

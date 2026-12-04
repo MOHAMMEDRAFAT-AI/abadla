@@ -1,0 +1,363 @@
+import "server-only";
+import { randomBytes } from "node:crypto";
+import { db } from "@/lib/db";
+import { AppError } from "@/lib/http";
+import { ORDER_STATUS } from "@/lib/constants";
+import type { PublicOrderView } from "./types";
+
+export type { PublicOrderView } from "./types";
+
+export type CreateOrderItemInput = {
+  menuItemId: string;
+  quantity: number;
+  optionIds: string[];
+  note?: string;
+};
+
+export type CreateOrderInput = {
+  tableId: string;
+  note?: string;
+  items: CreateOrderItemInput[];
+};
+
+type PricedOption = {
+  optionId: string;
+  groupName: string;
+  name: string;
+  priceDeltaMinor: number;
+};
+
+type PricedLine = {
+  menuItemId: string;
+  name: string;
+  unitPriceMinor: number;
+  quantity: number;
+  note: string | null;
+  lineTotalMinor: number;
+  options: PricedOption[];
+};
+
+/** يتحقق من الخيارات ويحسب سعر الوحدة من قاعدة البيانات — لا يثق بأي سعر من العميل */
+export async function priceLines(
+  branchId: string,
+  items: CreateOrderItemInput[],
+  options?: {
+    /** بصمات البنود الأصلية المسموح بها حتى لو أصبحت غير متاحة */
+    allowedUnavailableKeys?: Set<string>;
+    /** أقصى كمية مسموحة لكل بصمة أصلية — يمنع زيادة كمية صنف غير متاح */
+    maxQuantityByKey?: Map<string, number>;
+  }
+): Promise<PricedLine[]> {
+  if (!items.length) throw new AppError("السلة فارغة", 422, "EMPTY_CART");
+  if (items.length > 60) throw new AppError("عدد الأصناف كبير جداً", 422);
+
+  const ids = [...new Set(items.map((i) => i.menuItemId))];
+  const menuItems = await db.menuItem.findMany({
+    where: { id: { in: ids }, branchId, isActive: true },
+    include: {
+      optionGroups: {
+        include: { options: true }
+      }
+    }
+  });
+  const byId = new Map(menuItems.map((m) => [m.id, m]));
+  const usedBySignature = new Map<string, number>();
+
+  return items.map((line) => {
+    const item = byId.get(line.menuItemId);
+    if (!item) throw new AppError("أحد الأصناف غير متوفر في القائمة", 422, "ITEM_NOT_FOUND");
+
+    const quantity = Math.floor(line.quantity);
+    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 50) {
+      throw new AppError("الكمية غير صالحة", 422, "BAD_QTY");
+    }
+
+    const selected = new Set(line.optionIds ?? []);
+    const signature = `${item.id}|${[...selected].sort().join(",")}`;
+    // البنود الأصلية تُقبل حتى لو أصبح الصنف أو الخيار غير متاح لاحقاً
+    const allowUnavailable = options?.allowedUnavailableKeys?.has(signature) ?? false;
+
+    if (!item.isAvailable && !allowUnavailable) {
+      throw new AppError(`«${item.name}» غير متاح حالياً`, 422, "ITEM_UNAVAILABLE");
+    }
+
+    const chosenOptions: PricedOption[] = [];
+    let lineUnavailable = !item.isAvailable;
+
+    for (const group of item.optionGroups) {
+      const chosen = group.options.filter((o) => selected.has(o.id));
+      if (chosen.length < group.minSelect) {
+        throw new AppError(`اختر ${group.name} لصنف «${item.name}»`, 422, "OPTION_REQUIRED");
+      }
+      if (chosen.length > group.maxSelect) {
+        throw new AppError(`الحد الأقصى لـ${group.name} هو ${group.maxSelect}`, 422, "OPTION_LIMIT");
+      }
+      for (const option of chosen) {
+        if (!option.isAvailable) lineUnavailable = true;
+        if (!option.isAvailable && !allowUnavailable) {
+          throw new AppError(`الخيار «${option.name}» غير متاح`, 422, "OPTION_UNAVAILABLE");
+        }
+        chosenOptions.push({
+          optionId: option.id,
+          groupName: group.name,
+          name: option.name,
+          priceDeltaMinor: option.priceDeltaMinor
+        });
+      }
+    }
+
+    // صنف/خيار أصبح غير متاح: نسمح بتعديل الطلب الأصلي بالإنقاص فقط، لا بزيادة الكمية
+    const usedTotal = (usedBySignature.get(signature) ?? 0) + quantity;
+    usedBySignature.set(signature, usedTotal);
+    if (lineUnavailable) {
+      const cap = options?.maxQuantityByKey?.get(signature);
+      if (cap !== undefined && usedTotal > cap) {
+        throw new AppError(
+          `«${item.name}» غير متاح حالياً — لا يمكن زيادة الكمية`,
+          422,
+          "ITEM_UNAVAILABLE_QTY"
+        );
+      }
+    }
+
+    const unknown = [...selected].filter(
+      (id) => !item.optionGroups.some((g) => g.options.some((o) => o.id === id))
+    );
+    if (unknown.length) throw new AppError("خيار غير صالح", 422, "BAD_OPTION");
+
+    const unitPriceMinor =
+      item.basePriceMinor + chosenOptions.reduce((sum, o) => sum + o.priceDeltaMinor, 0);
+
+    return {
+      menuItemId: item.id,
+      name: item.name,
+      unitPriceMinor,
+      quantity,
+      note: line.note?.trim().slice(0, 200) || null,
+      lineTotalMinor: unitPriceMinor * quantity,
+      options: chosenOptions
+    };
+  });
+}
+
+function riyadhDateKey(date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Riyadh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(date);
+}
+
+export type CreatedOrder = {
+  id: string;
+  orderNumber: number;
+  publicToken: string;
+  totalMinor: number;
+  createdAt: string;
+};
+
+export async function createOrder(
+  branchId: string,
+  input: CreateOrderInput,
+  idempotencyKey: string
+): Promise<CreatedOrder> {
+  if (!idempotencyKey || idempotencyKey.length < 8) {
+    throw new AppError("مفتاح الطلب غير صالح", 422, "BAD_IDEMPOTENCY");
+  }
+
+  // إعادة المحاولة بنفس المفتاح تُعيد نفس الطلب ولا تنشئ نسخة جديدة
+  const existing = await db.order.findUnique({
+    where: { idempotencyKey },
+    include: { invoice: true }
+  });
+  if (existing) {
+    return {
+      id: existing.id,
+      orderNumber: existing.orderNumber,
+      publicToken: existing.publicToken,
+      totalMinor: existing.invoice?.totalMinor ?? 0,
+      createdAt: existing.createdAt.toISOString()
+    };
+  }
+
+  const table = await db.diningTable.findFirst({
+    where: { id: input.tableId, branchId, isActive: true }
+  });
+  if (!table) throw new AppError("رقم الطاولة غير صالح", 422, "BAD_TABLE");
+
+  const lines = await priceLines(branchId, input.items);
+  const subtotal = lines.reduce((sum, l) => sum + l.lineTotalMinor, 0);
+  const note = input.note?.trim().slice(0, 500) || null;
+  const publicToken = randomBytes(18).toString("base64url");
+  const dateKey = riyadhDateKey();
+
+  try {
+    const order = await db.$transaction(async (tx) => {
+      const sequence = await tx.orderSequence.upsert({
+        where: { branchId_dateKey: { branchId, dateKey } },
+        create: { branchId, dateKey, lastNumber: 1 },
+        update: { lastNumber: { increment: 1 } }
+      });
+      const orderNumber = sequence.lastNumber;
+
+      const created = await tx.order.create({
+        data: {
+          orderNumber,
+          dateKey,
+          branchId,
+          tableId: table.id,
+          status: ORDER_STATUS.PENDING,
+          note,
+          publicToken,
+          idempotencyKey,
+          items: {
+            create: lines.map((line) => ({
+              menuItemId: line.menuItemId,
+              nameSnapshot: line.name,
+              unitPriceMinor: line.unitPriceMinor,
+              quantity: line.quantity,
+              note: line.note,
+              lineTotalMinor: line.lineTotalMinor,
+              options: {
+                create: line.options.map((o) => ({
+                  optionId: o.optionId,
+                  groupNameSnapshot: o.groupName,
+                  nameSnapshot: o.name,
+                  priceDeltaMinor: o.priceDeltaMinor
+                }))
+              }
+            }))
+          }
+        }
+      });
+
+      await tx.invoice.create({
+        data: {
+          orderId: created.id,
+          branchId,
+          invoiceNumber: orderNumber,
+          dateKey,
+          status: "DRAFT",
+          subtotalMinor: subtotal,
+          totalMinor: subtotal,
+          note,
+          items: {
+            create: lines.map((line, index) => ({
+              menuItemId: line.menuItemId,
+              nameSnapshot: line.name,
+              unitPriceMinor: line.unitPriceMinor,
+              quantity: line.quantity,
+              note: line.note,
+              lineTotalMinor: line.lineTotalMinor,
+              source: "CUSTOMER",
+              sortOrder: index,
+              options: {
+                create: line.options.map((o) => ({
+                  optionId: o.optionId,
+                  groupNameSnapshot: o.groupName,
+                  nameSnapshot: o.name,
+                  priceDeltaMinor: o.priceDeltaMinor
+                }))
+              }
+            }))
+          }
+        }
+      });
+
+      await tx.auditLog.create({
+        data: {
+          entityType: "Order",
+          entityId: created.id,
+          action: "ORDER_CREATED",
+          afterJson: JSON.stringify({ orderNumber, table: table.number, subtotal })
+        }
+      });
+
+      return created;
+    }, { maxWait: 5000, timeout: 20000 });
+
+    return {
+      id: order.id,
+      orderNumber: order.orderNumber,
+      publicToken: order.publicToken,
+      totalMinor: subtotal,
+      createdAt: order.createdAt.toISOString()
+    };
+  } catch (error: unknown) {
+    // تسابق ضغطتين متتاليتين: نُعيد الطلب الموجود بدل إنشاء نسخة ثانية
+    if (typeof error === "object" && error && "code" in error && error.code === "P2002") {
+      const raced = await db.order.findUnique({
+        where: { idempotencyKey },
+        include: { invoice: true }
+      });
+      if (raced) {
+        return {
+          id: raced.id,
+          orderNumber: raced.orderNumber,
+          publicToken: raced.publicToken,
+          totalMinor: raced.invoice?.totalMinor ?? 0,
+          createdAt: raced.createdAt.toISOString()
+        };
+      }
+    }
+    throw error;
+  }
+}
+
+export async function getPublicOrder(token: string): Promise<PublicOrderView | null> {
+  if (!token || token.length < 10) return null;
+  const order = await db.order.findUnique({
+    where: { publicToken: token },
+    include: {
+      table: true,
+      invoice: { include: { items: { include: { options: true }, orderBy: { sortOrder: "asc" } } } }
+    }
+  });
+  if (!order) return null;
+
+  const useInvoice = order.invoice?.status === "ISSUED";
+  const originalItems = useInvoice
+    ? []
+    : await db.orderItem.findMany({
+        where: { orderId: order.id },
+        orderBy: { id: "asc" },
+        include: { options: true }
+      });
+  const items = useInvoice
+    ? order.invoice!.items.map((i) => ({
+        id: i.id,
+        name: i.nameSnapshot,
+        quantity: i.quantity,
+        unitPriceMinor: i.unitPriceMinor,
+        lineTotalMinor: i.lineTotalMinor,
+        note: i.note,
+        options: i.options.map((o) => ({ name: o.nameSnapshot, priceDeltaMinor: o.priceDeltaMinor }))
+      }))
+    : originalItems.map((i) => ({
+        id: i.id,
+        name: i.nameSnapshot,
+        quantity: i.quantity,
+        unitPriceMinor: i.unitPriceMinor,
+        lineTotalMinor: i.lineTotalMinor,
+        note: i.note,
+        options: i.options.map((o) => ({ name: o.nameSnapshot, priceDeltaMinor: o.priceDeltaMinor }))
+      }));
+
+  // قبل الاعتماد نعرض طلب الزبون الأصلي كما أرسله — لا تعديلات الكاشير المؤقتة
+  const totalMinor = useInvoice
+    ? order.invoice!.totalMinor
+    : originalItems.reduce((sum, item) => sum + item.lineTotalMinor, 0);
+
+  return {
+    orderNumber: order.orderNumber,
+    status: order.status,
+    tableNumber: order.table.number,
+    createdAt: order.createdAt.toISOString(),
+    confirmedAt: order.confirmedAt?.toISOString() ?? null,
+    deliveredAt: order.deliveredAt?.toISOString() ?? null,
+    note: order.note,
+    totalMinor,
+    items
+  };
+}

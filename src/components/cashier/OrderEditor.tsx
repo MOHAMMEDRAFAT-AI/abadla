@@ -1,0 +1,638 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import clsx from "clsx";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  Clock3,
+  FileText,
+  Lock,
+  Pencil,
+  Plus,
+  Printer,
+  Trash2,
+  Truck,
+  UserRound
+} from "lucide-react";
+import type { CashierOrderDetail, EditableLine } from "@/modules/billing/types";
+import type { CategoryView } from "@/modules/catalog/types";
+import { formatTime, money, moneyWithCurrency, num } from "@/lib/money";
+import { QtyStepper, Sheet, StatusPill } from "@/components/ui";
+import { AddItemDialog } from "@/components/cashier/AddItemDialog";
+
+function toEditable(detail: CashierOrderDetail): EditableLine[] {
+  const items = detail.invoice?.items ?? [];
+  return items
+    .filter((item) => item.menuItemId)
+    .map((item) => ({
+      key: item.id,
+      menuItemId: item.menuItemId as string,
+      name: item.name,
+      imageUrl: null,
+      unitPriceMinor: item.unitPriceMinor,
+      quantity: item.quantity,
+      note: item.note ?? "",
+      source: item.source === "CASHIER_ADDED" ? "CASHIER_ADDED" : "CUSTOMER",
+      options: item.options.map((option) => ({
+        id: option.id,
+        optionId: option.optionId,
+        name: option.name,
+        groupName: option.groupName,
+        priceDeltaMinor: option.priceDeltaMinor
+      }))
+    }));
+}
+
+function signature(lines: EditableLine[], note: string) {
+  return JSON.stringify({
+    note,
+    items: lines.map((line) => ({
+      menuItemId: line.menuItemId,
+      quantity: line.quantity,
+      note: line.note,
+      options: line.options.map((option) => option.optionId).sort()
+    }))
+  });
+}
+
+export function OrderEditor({
+  detail,
+  menu,
+  onRefresh,
+  notify
+}: {
+  detail: CashierOrderDetail;
+  menu: CategoryView[];
+  onRefresh: () => Promise<void>;
+  notify: (message: string, tone?: "ok" | "error") => void;
+}) {
+  const [lines, setLines] = useState<EditableLine[]>(() => toEditable(detail));
+  const [note, setNote] = useState(detail.invoice?.note ?? detail.order.note ?? "");
+  const [baseline, setBaseline] = useState(() =>
+    signature(toEditable(detail), detail.invoice?.note ?? detail.order.note ?? "")
+  );
+  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState<"confirm" | "deliver" | null>(null);
+  const [dialog, setDialog] = useState<"confirm" | "deliver" | null>(null);
+  const [editingNote, setEditingNote] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const locked = detail.invoice?.lockedAt != null || detail.order.status !== "PENDING_CONFIRMATION";
+  const delivered = detail.order.status === "DELIVERED";
+
+  useEffect(() => {
+    const nextLines = toEditable(detail);
+    const nextNote = detail.invoice?.note ?? detail.order.note ?? "";
+    setLines(nextLines);
+    setNote(nextNote);
+    setBaseline(signature(nextLines, nextNote));
+    setEditingNote(null);
+    setError(null);
+  }, [detail.order.id, detail.order.status, detail.invoice?.version]);
+
+  const currentSignature = signature(lines, note);
+  const dirty = !locked && currentSignature !== baseline;
+  const subtotal = useMemo(
+    () => lines.reduce((sum, line) => sum + line.unitPriceMinor * line.quantity, 0),
+    [lines]
+  );
+  const edited =
+    (detail.invoice?.version ?? 1) > 1 ||
+    lines.some((line) => line.source === "CASHIER_ADDED") ||
+    detail.order.note !== (detail.invoice?.note ?? null);
+
+  function updateQuantity(key: string, quantity: number) {
+    setLines((current) =>
+      current.map((line) => (line.key === key ? { ...line, quantity } : line))
+    );
+  }
+
+  function removeLine(key: string) {
+    setLines((current) => current.filter((line) => line.key !== key));
+  }
+
+  function saveLineNote(key: string) {
+    setLines((current) =>
+      current.map((line) =>
+        line.key === key ? { ...line, note: noteDraft.trim().slice(0, 200) } : line
+      )
+    );
+    setEditingNote(null);
+  }
+
+  function addLine(line: EditableLine) {
+    setLines((current) => {
+      const existing = current.find(
+        (entry) =>
+          entry.menuItemId === line.menuItemId &&
+          entry.note === line.note &&
+          entry.options.map((o) => o.optionId).sort().join(",") ===
+            line.options.map((o) => o.optionId).sort().join(",")
+      );
+      if (existing) {
+        return current.map((entry) =>
+          entry.key === existing.key
+            ? { ...entry, quantity: Math.min(50, entry.quantity + line.quantity) }
+            : entry
+        );
+      }
+      return [...current, line];
+    });
+    notify(`أُضيف ${line.name} إلى الفاتورة`);
+  }
+
+  async function persist() {
+    setSaving(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/cashier/orders/${detail.order.id}/invoice`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          note,
+          items: lines.map((line) => ({
+            menuItemId: line.menuItemId,
+            quantity: line.quantity,
+            optionIds: line.options
+              .map((option) => option.optionId)
+              .filter((id): id is string => !!id),
+            note: line.note || undefined
+          }))
+        })
+      });
+      const payload = (await response.json()) as { ok: boolean; error?: string };
+      if (!response.ok || !payload.ok) throw new Error(payload.error ?? "تعذّر حفظ التعديلات");
+      await onRefresh();
+      notify("تم حفظ تعديلات الفاتورة");
+      return true;
+    } catch (saveError) {
+      const message = saveError instanceof Error ? saveError.message : "تعذّر حفظ التعديلات";
+      setError(message);
+      notify(message, "error");
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmOrder() {
+    if (busy) return;
+    setBusy("confirm");
+    setError(null);
+    try {
+      if (dirty) {
+        const saved = await persist();
+        if (!saved) return;
+      }
+      const response = await fetch(`/api/cashier/orders/${detail.order.id}/confirm`, {
+        method: "POST"
+      });
+      const payload = (await response.json()) as { ok: boolean; error?: string };
+      if (!response.ok || !payload.ok) throw new Error(payload.error ?? "تعذّر تأكيد الطلب");
+      setDialog(null);
+      await onRefresh();
+      notify("تم تأكيد الطلب واعتماد الفاتورة — جاهزة للطباعة");
+    } catch (confirmError) {
+      const message = confirmError instanceof Error ? confirmError.message : "تعذّر تأكيد الطلب";
+      setError(message);
+      notify(message, "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deliver() {
+    if (busy) return;
+    setBusy("deliver");
+    setError(null);
+    try {
+      const response = await fetch(`/api/cashier/orders/${detail.order.id}/deliver`, {
+        method: "POST"
+      });
+      const payload = (await response.json()) as { ok: boolean; error?: string };
+      if (!response.ok || !payload.ok) throw new Error(payload.error ?? "تعذّر تسليم الطلب");
+      setDialog(null);
+      await onRefresh();
+      notify("تم تسجيل تسليم الطلب");
+    } catch (deliverError) {
+      const message = deliverError instanceof Error ? deliverError.message : "تعذّر تسليم الطلب";
+      setError(message);
+      notify(message, "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function printReceipt() {
+    window.open(`/cashier/orders/${detail.order.id}/receipt`, "_blank", "noopener");
+  }
+
+  return (
+    <div className="surface overflow-hidden bg-white/85">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-ink/10 px-5 py-4">
+        <div className="flex items-center gap-3">
+          <div className="grid h-14 w-14 place-items-center rounded-2xl bg-ink text-toum">
+            <span className="text-center leading-none">
+              <span className="block text-[9px] text-toum/45">طلب</span>
+              <span className="font-display text-xl tabular-nums">{num(detail.order.orderNumber)}</span>
+            </span>
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl">طاولة {num(detail.order.tableNumber)}</h2>
+              <StatusPill status={detail.order.status} />
+            </div>
+            <p className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink/45">
+              <span className="inline-flex items-center gap-1">
+                <Clock3 className="h-3 w-3" /> {formatTime(detail.order.createdAt)}
+              </span>
+              {detail.order.confirmedAt ? (
+                <span className="inline-flex items-center gap-1 text-parsley">
+                  <CheckCircle2 className="h-3 w-3" /> اعتُمد {formatTime(detail.order.confirmedAt)}
+                </span>
+              ) : null}
+              {detail.order.deliveredAt ? (
+                <span className="inline-flex items-center gap-1">
+                  <Truck className="h-3 w-3" /> سُلّم {formatTime(detail.order.deliveredAt)}
+                </span>
+              ) : null}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {detail.invoice?.status === "ISSUED" ? (
+            <button type="button" onClick={printReceipt} className="btn-ghost btn-sm">
+              <Printer className="h-3.5 w-3.5" /> طباعة
+            </button>
+          ) : null}
+          {locked ? (
+            <span className="chip border-parsley/30 bg-parsley/10 text-parsley">
+              <Lock className="h-3 w-3" /> فاتورة مقفلة
+            </span>
+          ) : dirty ? (
+            <span className="chip border-saffron/40 bg-saffron/15 text-[#8a5a05]">
+              <AlertTriangle className="h-3 w-3" /> تعديلات غير محفوظة
+            </span>
+          ) : (
+            <span className="chip">
+              <Pencil className="h-3 w-3" /> قابل للتعديل
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="px-5 py-4">
+        {detail.order.note ? (
+          <div className="mb-3 rounded-xl border border-saffron/25 bg-saffron/10 px-3 py-2 text-xs text-ink/70">
+            <span className="font-bold">ملاحظة الزبون: </span>
+            {detail.order.note}
+          </div>
+        ) : null}
+
+        {locked ? (
+          <div className="mb-3 flex items-center gap-2 rounded-xl bg-parsley/8 px-3 py-2 text-[11px] text-parsley">
+            <Lock className="h-3.5 w-3.5" />
+            الفاتورة معتمدة ولا يمكن تعديل بنودها.
+            {detail.invoice?.confirmedByName ? (
+              <span className="inline-flex items-center gap-1 text-ink/45">
+                <UserRound className="h-3 w-3" /> {detail.invoice.confirmedByName}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="flex items-center justify-between border-b border-ink/10 pb-2">
+          <h3 className="inline-flex items-center gap-1.5 text-sm font-bold">
+            <FileText className="h-4 w-4 text-sumac" /> بنود الفاتورة
+            <span className="text-[10px] font-normal text-ink/35">
+              ({num(lines.length)})
+            </span>
+          </h3>
+          {!locked ? (
+            <button
+              type="button"
+              onClick={() => setAddOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-saffron/15 px-2.5 py-1.5 text-[11px] font-bold text-ink transition hover:bg-saffron/30"
+            >
+              <Plus className="h-3.5 w-3.5" /> إضافة صنف
+            </button>
+          ) : null}
+        </div>
+
+        <ul className="divide-y divide-ink/6">
+          {lines.map((line, index) => (
+            <li key={line.key} className="py-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 gap-2.5">
+                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-toum text-[10px] font-bold text-ink/50 tabular-nums">
+                    {num(index + 1)}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold">
+                      {line.name}
+                      {line.source === "CASHIER_ADDED" ? (
+                        <span className="mr-2 rounded-full bg-sumac/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-sumac">
+                          أضافه الكاشير
+                        </span>
+                      ) : null}
+                    </p>
+                    {line.options.length > 0 ? (
+                      <p className="mt-0.5 text-[11px] text-ink/45">
+                        {line.options.map((option) => option.name).join(" · ")}
+                      </p>
+                    ) : null}
+                    {line.note && editingNote !== line.key ? (
+                      <p className="mt-1 text-[11px] text-sumac">«{line.note}»</p>
+                    ) : null}
+                    {editingNote === line.key ? (
+                      <div className="mt-2 flex gap-1.5">
+                        <input
+                          autoFocus
+                          value={noteDraft}
+                          onChange={(event) => setNoteDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") saveLineNote(line.key);
+                            if (event.key === "Escape") setEditingNote(null);
+                          }}
+                          maxLength={200}
+                          placeholder="ملاحظة على الصنف…"
+                          className="field px-2 py-1.5 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => saveLineNote(line.key)}
+                          className="btn-ink btn-sm"
+                        >
+                          حفظ
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <span className="shrink-0 text-sm font-bold tabular-nums">
+                  {money(line.unitPriceMinor * line.quantity)}
+                </span>
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pr-8">
+                <div className="flex items-center gap-2 text-[10px] text-ink/40">
+                  <span className="tabular-nums">الوحدة {moneyWithCurrency(line.unitPriceMinor)}</span>
+                  {!locked ? (
+                    <QtyStepper
+                      size="sm"
+                      value={line.quantity}
+                      onChange={(quantity) => updateQuantity(line.key, quantity)}
+                    />
+                  ) : (
+                    <span className="rounded-lg bg-toum px-2 py-1 font-bold text-ink/60">
+                      × {num(line.quantity)}
+                    </span>
+                  )}
+                </div>
+                {!locked ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingNote(line.key);
+                        setNoteDraft(line.note);
+                      }}
+                      aria-label="ملاحظة الصنف"
+                      className="grid h-7 w-7 place-items-center rounded-lg text-ink/35 transition hover:bg-ink/5 hover:text-ink"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeLine(line.key)}
+                      aria-label={`حذف ${line.name}`}
+                      className="grid h-7 w-7 place-items-center rounded-lg text-ink/35 transition hover:bg-sumac/10 hover:text-sumac"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+
+        {lines.length === 0 ? (
+          <div className="py-8 text-center text-xs text-ink/40">
+            لا توجد بنود — أضف صنفاً أو أعد تحميل الطلب.
+          </div>
+        ) : null}
+
+        <div className="mt-3">
+          <label htmlFor="invoice-note" className="mb-1.5 block text-xs font-bold">
+            ملاحظة الفاتورة
+          </label>
+          <textarea
+            id="invoice-note"
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            rows={2}
+            maxLength={500}
+            disabled={locked}
+            placeholder="ملاحظة عامة تظهر على الفاتورة المطبوعة…"
+            className="field resize-none text-xs disabled:opacity-60"
+          />
+        </div>
+
+        <div className="mt-4 rounded-2xl border border-ink/10 bg-toum/60 p-4">
+          <div className="flex items-center justify-between text-xs text-ink/55">
+            <span>المجموع الفرعي</span>
+            <span className="tabular-nums">{moneyWithCurrency(subtotal)}</span>
+          </div>
+          <div className="mt-2 flex items-end justify-between border-t border-dashed border-ink/15 pt-3">
+            <div>
+              <p className="text-sm font-bold">الإجمالي النهائي</p>
+              <p className="text-[10px] text-ink/40">شامل ضريبة القيمة المضافة</p>
+            </div>
+            <p className="font-display text-3xl tabular-nums text-ink">
+              {moneyWithCurrency(subtotal)}
+            </p>
+          </div>
+        </div>
+
+        {edited ? (
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => setShowOriginal((value) => !value)}
+              className="flex w-full items-center justify-between rounded-xl border border-ink/10 bg-white/50 px-3 py-2 text-[11px] font-semibold text-ink/60 transition hover:bg-white"
+            >
+              <span>عرض طلب الزبون الأصلي (محفوظ ولا يتغيّر)</span>
+              <ChevronDown
+                className={clsx("h-3.5 w-3.5 transition", showOriginal && "rotate-180")}
+              />
+            </button>
+            {showOriginal ? (
+              <ul className="mt-2 space-y-1.5 rounded-xl bg-ink/4 px-3 py-2 text-[11px] text-ink/55">
+                {detail.originalItems.map((item) => (
+                  <li key={item.id} className="flex justify-between gap-2">
+                    <span>
+                      ×{num(item.quantity)} {item.name}
+                      {item.options.length ? (
+                        <span className="text-ink/35">
+                          {" "}
+                          — {item.options.map((option) => option.name).join(" · ")}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="tabular-nums">{money(item.lineTotalMinor)}</span>
+                  </li>
+                ))}
+                {detail.order.note ? (
+                  <li className="border-t border-ink/10 pt-1.5 text-ink/40">
+                    ملاحظة: {detail.order.note}
+                  </li>
+                ) : null}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+
+        {error ? (
+          <p className="mt-3 rounded-xl bg-sumac/10 px-3 py-2 text-xs font-semibold text-sumac">
+            {error}
+          </p>
+        ) : null}
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-ink/10 pt-4">
+          <p className="text-[10px] text-ink/35">
+            {locked
+              ? "الفاتورة المعتمدة محفوظة في سجل التدقيق."
+              : "كل تعديل يُسجَّل باسمك ووقته في سجل الفاتورة."}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {!locked ? (
+              <>
+                <button
+                  type="button"
+                  onClick={persist}
+                  disabled={!dirty || saving || busy !== null}
+                  className="btn-ghost btn-sm"
+                >
+                  {saving ? "جارٍ الحفظ…" : "حفظ التعديلات"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDialog("confirm")}
+                  disabled={saving || busy !== null || lines.length === 0}
+                  className="btn-saffron btn-sm"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" /> تأكيد الطلب
+                </button>
+              </>
+            ) : delivered ? (
+              <>
+                <button type="button" onClick={printReceipt} className="btn-ghost btn-sm">
+                  <Printer className="h-3.5 w-3.5" /> إعادة طباعة
+                </button>
+                <span className="chip border-parsley/30 bg-parsley/10 text-parsley">
+                  <CheckCircle2 className="h-3 w-3" /> تم التسليم
+                </span>
+              </>
+            ) : (
+              <>
+                <button type="button" onClick={printReceipt} className="btn-ghost btn-sm">
+                  <Printer className="h-3.5 w-3.5" /> طباعة الفاتورة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDialog("deliver")}
+                  disabled={busy !== null}
+                  className="btn-saffron btn-sm"
+                >
+                  <Truck className="h-3.5 w-3.5" /> تسليم الطلب
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <AddItemDialog
+        open={addOpen}
+        menu={menu}
+        onClose={() => setAddOpen(false)}
+        onAdd={addLine}
+      />
+
+      <Sheet
+        open={dialog === "confirm"}
+        onClose={() => setDialog(null)}
+        title="تأكيد الطلب واعتماد الفاتورة"
+        subtitle="خطوة نهائية — راجع الإجمالي قبل المتابعة"
+        footer={
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setDialog(null)} className="btn-ghost flex-1">
+              رجوع
+            </button>
+            <button
+              type="button"
+              onClick={confirmOrder}
+              disabled={busy !== null}
+              className="btn-saffron flex-1"
+            >
+              {busy === "confirm" ? "جارٍ الاعتماد…" : "تأكيد نهائي"}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4 px-5 py-5">
+          <div className="flex items-center justify-between rounded-2xl bg-ink px-4 py-3 text-toum">
+            <span className="text-xs text-toum/55">الإجمالي المعتمد</span>
+            <span className="font-display text-2xl text-saffron tabular-nums">
+              {moneyWithCurrency(subtotal)}
+            </span>
+          </div>
+          <div className="flex items-start gap-2 rounded-xl bg-saffron/10 px-3 py-2.5 text-[11px] leading-relaxed text-ink/65">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-saffron" />
+            بعد التأكيد تُقفل الفاتورة وتمنع أي تعديل، ويُسجَّل اسمك ووقت الاعتماد. يمكنك إعادة
+            الطباعة لاحقاً دون تغيير البيانات.
+          </div>
+          {dirty ? (
+            <p className="text-[11px] text-ink/45">
+              سيتم حفظ التعديلات غير المحفوظة تلقائياً قبل الاعتماد.
+            </p>
+          ) : null}
+        </div>
+      </Sheet>
+
+      <Sheet
+        open={dialog === "deliver"}
+        onClose={() => setDialog(null)}
+        title="تسجيل تسليم الطلب"
+        subtitle={`طلب رقم ${num(detail.order.orderNumber)} · طاولة ${num(detail.order.tableNumber)}`}
+        footer={
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setDialog(null)} className="btn-ghost flex-1">
+              رجوع
+            </button>
+            <button
+              type="button"
+              onClick={deliver}
+              disabled={busy !== null}
+              className="btn-saffron flex-1"
+            >
+              {busy === "deliver" ? "جارٍ التسليم…" : "تأكيد التسليم"}
+            </button>
+          </div>
+        }
+      >
+        <div className="px-5 py-5 text-sm text-ink/60">
+          هل تم تسليم الطلب للزبون؟ سيتم تسجيل وقت التسليم واسمك، وتغيير حالة الطلب إلى
+          «تم التسليم».
+        </div>
+      </Sheet>
+    </div>
+  );
+}

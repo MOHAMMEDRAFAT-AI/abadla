@@ -1,0 +1,418 @@
+// شاورما العبادلة — مخطط قاعدة البيانات
+// المال يُخزَّن دائماً كعدد صحيح بالأغورة (minor units)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── التنظيم والفروع ─────────────────────────────
+
+model Branch {
+  id        String   @id @default(cuid())
+  name      String
+  code      String   @unique
+  address   String?
+  phone     String?
+  currency  String   @default("ILS")
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  users         User[]
+  employees     Employee[]
+  categories    Category[]
+  menuItems     MenuItem[]
+  tables        DiningTable[]
+  orders        Order[]
+  invoices      Invoice[]
+  sequences     OrderSequence[]
+  settings      AppSetting[]
+}
+
+// ───────────────────────────── الهوية والصلاحيات ─────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  isActive     Boolean  @default(true)
+  branchId     String
+  createdAt    DateTime @default(now())
+
+  branch           Branch        @relation(fields: [branchId], references: [id])
+  roles            UserRole[]
+  employee         Employee?
+  sessions         Session[]
+  confirmedInvoices Invoice[]    @relation("InvoiceConfirmedBy")
+  deliveredOrders  Order[]       @relation("OrderDeliveredBy")
+  invoiceEdits     InvoiceEdit[]
+  auditLogs        AuditLog[]
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  key         String           @unique
+  name        String
+  description String?
+  isSystem    Boolean          @default(false)
+
+  users       UserRole[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id       String           @id @default(cuid())
+  key      String           @unique
+  name     String
+  group    String           @default("general")
+
+  roles    RolePermission[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserRole {
+  userId String
+  roleId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  userAgent String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Employee {
+  id        String   @id @default(cuid())
+  userId    String?  @unique
+  fullName  String
+  phone     String?
+  jobTitle  String?
+  branchId  String
+  isActive  Boolean  @default(true)
+  hiredAt   DateTime?
+  createdAt DateTime @default(now())
+
+  user   User?  @relation(fields: [userId], references: [id])
+  branch Branch @relation(fields: [branchId], references: [id])
+}
+
+// عميل مستقبلي (CRM) — لا يُستخدم في MVP
+model Customer {
+  id        String   @id @default(cuid())
+  name      String?
+  phone     String?  @unique
+  notes     String?
+  createdAt DateTime @default(now())
+
+  orders Order[]
+}
+
+// ───────────────────────────── قائمة الطعام ─────────────────────────────
+
+model Category {
+  id          String   @id @default(cuid())
+  branchId    String
+  name        String
+  description String?
+  imageUrl    String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  branch    Branch     @relation(fields: [branchId], references: [id])
+  menuItems MenuItem[]
+
+  @@index([branchId, sortOrder])
+}
+
+model MenuItem {
+  id            String   @id @default(cuid())
+  categoryId    String
+  branchId      String
+  name          String
+  description   String?
+  imageUrl      String?
+  basePriceMinor Int
+  isAvailable   Boolean  @default(true)
+  isActive      Boolean  @default(true)
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  category      Category         @relation(fields: [categoryId], references: [id])
+  branch        Branch           @relation(fields: [branchId], references: [id])
+  priceHistory  MenuItemPrice[]
+  optionGroups  OptionGroup[]
+  orderItems    OrderItem[]
+  invoiceItems  InvoiceItem[]
+
+  @@index([categoryId, sortOrder])
+  @@index([branchId])
+}
+
+model MenuItemPrice {
+  id           String   @id @default(cuid())
+  menuItemId   String
+  priceMinor   Int
+  effectiveFrom DateTime @default(now())
+  reason       String?
+
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  @@index([menuItemId, effectiveFrom])
+}
+
+model OptionGroup {
+  id         String  @id @default(cuid())
+  menuItemId String
+  name       String
+  minSelect  Int     @default(0)
+  maxSelect  Int     @default(1)
+  isRequired Boolean @default(false)
+  sortOrder  Int     @default(0)
+
+  menuItem MenuItem         @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  options  MenuItemOption[]
+
+  @@index([menuItemId, sortOrder])
+}
+
+model MenuItemOption {
+  id              String  @id @default(cuid())
+  groupId         String
+  name            String
+  priceDeltaMinor Int     @default(0)
+  isAvailable     Boolean @default(true)
+  sortOrder       Int     @default(0)
+
+  group           OptionGroup        @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  orderItemOptions OrderItemOption[]
+  invoiceItemOptions InvoiceItemOption[]
+
+  @@index([groupId, sortOrder])
+}
+
+model DiningTable {
+  id       String  @id @default(cuid())
+  branchId String
+  number   Int
+  label    String?
+  isActive Boolean @default(true)
+
+  branch Branch  @relation(fields: [branchId], references: [id])
+  orders Order[]
+
+  @@unique([branchId, number])
+}
+
+// ───────────────────────────── الطلب الأصلي (ثابت) ─────────────────────────────
+
+model Order {
+  id             String   @id @default(cuid())
+  orderNumber    Int
+  dateKey        String   // YYYY-MM-DD بتوقيت الرياض — الترقيم يومي لكل فرع
+  branchId       String
+  tableId        String
+  customerId     String?
+  status         String   @default("PENDING_CONFIRMATION")
+  note           String?
+  publicToken    String   @unique
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  confirmedAt    DateTime?
+  deliveredAt    DateTime?
+  deliveredByUserId String?
+
+  branch      Branch       @relation(fields: [branchId], references: [id])
+  table       DiningTable  @relation(fields: [tableId], references: [id])
+  customer    Customer?    @relation(fields: [customerId], references: [id])
+  deliveredBy User?        @relation("OrderDeliveredBy", fields: [deliveredByUserId], references: [id])
+  items       OrderItem[]
+  invoice     Invoice?
+
+  @@unique([branchId, dateKey, orderNumber])
+  @@index([branchId, status, createdAt])
+  @@index([branchId, dateKey])
+}
+
+model OrderItem {
+  id             String @id @default(cuid())
+  orderId        String
+  menuItemId     String
+  nameSnapshot   String
+  unitPriceMinor Int
+  quantity       Int
+  note           String?
+  lineTotalMinor Int
+
+  order    Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem          @relation(fields: [menuItemId], references: [id])
+  options  OrderItemOption[]
+}
+
+model OrderItemOption {
+  id              String @id @default(cuid())
+  orderItemId     String
+  optionId        String?
+  groupNameSnapshot String
+  nameSnapshot    String
+  priceDeltaMinor Int
+
+  orderItem OrderItem       @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  option    MenuItemOption? @relation(fields: [optionId], references: [id])
+}
+
+// ───────────────────────────── الفاتورة (المستند المالي) ─────────────────────────────
+
+model Invoice {
+  id               String   @id @default(cuid())
+  orderId          String   @unique
+  branchId         String
+  invoiceNumber    Int
+  dateKey          String   // YYYY-MM-DD بتوقيت الرياض
+  status           String   @default("DRAFT") // DRAFT | ISSUED
+  subtotalMinor    Int      @default(0)
+  discountMinor    Int      @default(0)
+  totalMinor       Int      @default(0)
+  note             String?
+  version          Int      @default(1)
+  issuedAt         DateTime?
+  confirmedByUserId String?
+  lockedAt         DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  order       Order         @relation(fields: [orderId], references: [id])
+  branch      Branch        @relation(fields: [branchId], references: [id])
+  confirmedBy User?         @relation("InvoiceConfirmedBy", fields: [confirmedByUserId], references: [id])
+  items       InvoiceItem[]
+  payments    Payment[]
+  edits       InvoiceEdit[]
+
+  @@unique([branchId, dateKey, invoiceNumber])
+  @@index([branchId, status])
+}
+
+model InvoiceItem {
+  id             String @id @default(cuid())
+  invoiceId      String
+  menuItemId     String?
+  nameSnapshot   String
+  unitPriceMinor Int
+  quantity       Int
+  note           String?
+  lineTotalMinor Int
+  source         String @default("CUSTOMER") // CUSTOMER | CASHIER_ADDED
+  sortOrder      Int    @default(0)
+
+  invoice  Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  menuItem MenuItem?            @relation(fields: [menuItemId], references: [id])
+  options  InvoiceItemOption[]
+
+  @@index([invoiceId])
+}
+
+model InvoiceItemOption {
+  id              String @id @default(cuid())
+  invoiceItemId   String
+  optionId        String?
+  groupNameSnapshot String
+  nameSnapshot    String
+  priceDeltaMinor Int
+
+  invoiceItem InvoiceItem       @relation(fields: [invoiceItemId], references: [id], onDelete: Cascade)
+  option      MenuItemOption?   @relation(fields: [optionId], references: [id])
+}
+
+model InvoiceEdit {
+  id        String   @id @default(cuid())
+  invoiceId String
+  actorUserId String
+  action    String   // ITEMS_UPDATED | NOTE_UPDATED | CONFIRMED | ...
+  payloadJson String
+  createdAt DateTime @default(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  actor   User    @relation(fields: [actorUserId], references: [id])
+
+  @@index([invoiceId, createdAt])
+}
+
+// هيكل مستقبلي — غير مستخدم في MVP
+model Payment {
+  id          String   @id @default(cuid())
+  invoiceId   String
+  method      String   // CASH | CARD | ...
+  amountMinor Int
+  status      String   @default("COMPLETED")
+  reference   String?
+  createdAt   DateTime @default(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([invoiceId])
+}
+
+// ───────────────────────────── التشغيل ─────────────────────────────
+
+model OrderSequence {
+  branchId  String
+  dateKey   String
+  lastNumber Int    @default(0)
+
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  @@id([branchId, dateKey])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorUserId String?
+  entityType String
+  entityId   String
+  action     String
+  beforeJson String?
+  afterJson  String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorUserId], references: [id])
+
+  @@index([entityType, entityId, createdAt])
+}
+
+model AppSetting {
+  id        String   @id @default(cuid())
+  key       String
+  branchId  String?
+  valueJson String
+  updatedAt DateTime @updatedAt
+
+  branch Branch? @relation(fields: [branchId], references: [id])
+
+  @@unique([key, branchId])
+}

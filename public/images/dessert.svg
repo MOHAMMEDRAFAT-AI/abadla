@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="حلويات">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2A2119"/>
+      <stop offset="1" stop-color="#171310"/>
+    </linearGradient>
+    <linearGradient id="knafeh" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F0C15E"/>
+      <stop offset="1" stop-color="#C98A2E"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <g opacity=".08" stroke="#E9A93A" stroke-width="2">
+    <path d="M0 90h800M0 210h800M0 330h800M0 450h800M0 570h800"/>
+  </g>
+  <ellipse cx="400" cy="430" rx="220" ry="80" fill="#F7F1E4"/>
+  <ellipse cx="400" cy="424" rx="196" ry="64" fill="#E6DAC6"/>
+  <g>
+    <rect x="286" y="232" width="228" height="160" rx="18" fill="url(#knafeh)"/>
+    <rect x="286" y="232" width="228" height="52" rx="18" fill="#F6D489"/>
+    <g stroke="#B67A25" stroke-width="4" opacity=".6">
+      <path d="M300 300h200M300 324h200M300 348h200M330 268v112M386 268v112M442 268v112"/>
+    </g>
+    <path d="M286 392c36-16 72 14 108-2s84 8 120-6v24a18 18 0 0 1-18 18H304a18 18 0 0 1-18-18z" fill="#E9A93A"/>
+    <rect x="330" y="200" width="140" height="44" rx="14" fill="#F7F1E4" opacity=".9"/>
+  </g>
+  <g fill="#3F6B4F">
+    <circle cx="340" cy="214" r="6"/><circle cx="372" cy="206" r="5"/><circle cx="408" cy="216" r="6"/>
+    <circle cx="440" cy="206" r="5"/><circle cx="462" cy="220" r="4"/>
+  </g>
+  <g fill="#9E2B2B" opacity=".8">
+    <circle cx="360" cy="228" r="3"/><circle cx="420" cy="230" r="3"/><circle cx="448" cy="232" r="3"/>
+  </g>
+  <path d="M560 380c26-4 46 10 52 30" stroke="#E9A93A" stroke-width="10" stroke-linecap="round"/>
+  <g fill="#F7F1E4" opacity=".5">
+    <circle cx="170" cy="170" r="4"/><circle cx="650" cy="180" r="4"/><circle cx="150" cy="420" r="3"/>
+  </g>
+</svg>

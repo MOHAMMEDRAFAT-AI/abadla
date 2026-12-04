@@ -1,0 +1,70 @@
+export type CashierOrderSummary = {
+  id: string;
+  orderNumber: number;
+  tableNumber: number;
+  status: string;
+  createdAt: string;
+  totalMinor: number;
+  itemsCount: number;
+  note: string | null;
+  version: number;
+};
+
+export type CashierOrderDetail = {
+  order: {
+    id: string;
+    orderNumber: number;
+    status: string;
+    note: string | null;
+    createdAt: string;
+    confirmedAt: string | null;
+    deliveredAt: string | null;
+    tableNumber: number;
+    tableLabel: string | null;
+    publicToken: string;
+  };
+  originalItems: {
+    id: string;
+    menuItemId: string;
+    name: string;
+    unitPriceMinor: number;
+    quantity: number;
+    lineTotalMinor: number;
+    note: string | null;
+    options: { id: string; optionId: string | null; name: string; groupName: string; priceDeltaMinor: number }[];
+  }[];
+  invoice: {
+    id: string;
+    status: string;
+    subtotalMinor: number;
+    totalMinor: number;
+    note: string | null;
+    version: number;
+    lockedAt: string | null;
+    issuedAt: string | null;
+    confirmedByName: string | null;
+    items: {
+      id: string;
+      menuItemId: string | null;
+      name: string;
+      unitPriceMinor: number;
+      quantity: number;
+      lineTotalMinor: number;
+      note: string | null;
+      source: string;
+      options: { id: string; optionId: string | null; name: string; groupName: string; priceDeltaMinor: number }[];
+    }[];
+  } | null;
+};
+
+export type EditableLine = {
+  key: string;
+  menuItemId: string;
+  name: string;
+  imageUrl: string | null;
+  unitPriceMinor: number;
+  quantity: number;
+  note: string;
+  options: { id: string; optionId: string | null; name: string; groupName: string; priceDeltaMinor: number }[];
+  source: "CUSTOMER" | "CASHIER_ADDED";
+};

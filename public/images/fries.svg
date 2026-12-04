@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="بطاطس مقلية">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2A1F17"/>
+      <stop offset="1" stop-color="#171310"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <g opacity=".08" stroke="#E9A93A" stroke-width="2">
+    <path d="M0 90h800M0 210h800M0 330h800M0 450h800M0 570h800"/>
+  </g>
+  <ellipse cx="400" cy="480" rx="210" ry="46" fill="#000" opacity=".35"/>
+  <g fill="#E9A93A">
+    <rect x="286" y="140" width="30" height="220" rx="12" transform="rotate(-12 301 250)"/>
+    <rect x="326" y="112" width="30" height="250" rx="12" transform="rotate(-4 341 237)"/>
+    <rect x="366" y="130" width="30" height="230" rx="12" transform="rotate(4 381 245)"/>
+    <rect x="406" y="104" width="30" height="256" rx="12" transform="rotate(9 421 232)"/>
+    <rect x="446" y="136" width="30" height="222" rx="12" transform="rotate(16 461 247)"/>
+    <rect x="486" y="160" width="30" height="196" rx="12" transform="rotate(22 501 258)"/>
+  </g>
+  <g fill="#F3BE63" opacity=".8">
+    <rect x="300" y="170" width="8" height="150" rx="4"/>
+    <rect x="382" y="150" width="8" height="160" rx="4"/>
+    <rect x="462" y="180" width="8" height="130" rx="4"/>
+  </g>
+  <path d="M264 270h272l-34 190H298z" fill="#9E2B2B"/>
+  <path d="M264 270h272l-8 44H272z" fill="#B83434"/>
+  <path d="M336 320l24 90M400 316v94M464 320l-24 90" stroke="#7C1F1F" stroke-width="5" opacity=".55"/>
+  <g fill="#F7F1E4" opacity=".55">
+    <circle cx="180" cy="180" r="4"/><circle cx="640" cy="200" r="5"/><circle cx="680" cy="380" r="3"/>
+    <circle cx="150" cy="400" r="3"/>
+  </g>
+</svg>
