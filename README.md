@@ -9,10 +9,9 @@
 ## التشغيل السريع
 
 ```bash
-# ضع DATABASE_URL و DIRECT_URL في .env أولاً (Supabase أو PostgreSQL محلي)
+# ضع DATABASE_URL في .env أولاً (أي PostgreSQL — Vercel Postgres/Neon...)
 npm install
-npm run db:deploy
-npm run db:seed
+npm run db:setup
 npm run dev
 ```
 
@@ -208,45 +207,52 @@ GET    /api/realtime/stream
 
 ---
 
-## النشر على Vercel مع Supabase
+## النشر على Vercel (PostgreSQL)
 
-> **خطأ `An error occurred in the Server Components render` على Vercel** يعني غالباً أن التطبيق يحاول الوصول إلى قاعدة بيانات غير موجودة. Vercel لا يحتفظ بملف SQLite، لذلك يجب استخدام PostgreSQL (Supabase) وضبط متغيرات البيئة. المشروع الآن مهيأ بالكامل لـ PostgreSQL.
+> **مهم:** Prisma ليس قاعدة بيانات، بل طبقة وصول (ORM) تحتاج دائماً قاعدة بيانات. لا يلزم Supabase — يكفي أي PostgreSQL، مثل **Vercel Postgres / Neon** أو أي قاعدة موجودة لديك.
 
-### ١. إنشاء قاعدة Supabase
+### معنى خطأ `P2021`
+```
+The table `public.Branch` does not exist in the current database
+```
+هذا يعني أن **الاتصال بقاعدة البيانات ناجح**، لكن الجداول لم تُنشأ بعد. الحل هو تطبيق المهاجرات وزرع البيانات، وليس تغيير قاعدة البيانات.
 
-1. أنشئ مشروعاً جديداً على [supabase.com](https://supabase.com).
-2. من **Project Settings → Database → Connection string** انسخ:
-   - **Pooler / Transaction mode** (المنفذ `6543`) → `DATABASE_URL`
-   - **Direct connection** (المنفذ `5432`) → `DIRECT_URL`
-3. استبدل `[YOUR-PASSWORD]` بكلمة مرور قاعدة البيانات.
+### ما يفعله المشروع تلقائياً على Vercel
 
-### ٢. تطبيق الجداول وزرع القائمة
+1. `postinstall` → `prisma generate`
+2. `npm run build` → `scripts/db-setup.mjs`:
+   - `prisma migrate deploy` لإنشاء الجداول
+   - `node prisma/seed.mjs` لزرع ١٠٧ أصناف والحسابات والطلبات التجريبية
+   - `next build`
 
-من جهازك، وبعد وضع الرابطين في `.env`:
+### الخطوات
+
+1. تأكد أن مشروع Vercel مرتبط بقاعدة PostgreSQL وأن `DATABASE_URL` موجود في **Settings → Environment Variables**. (عند ربط Vercel Postgres/Neon تُضاف المتغيرات تلقائياً.)
+2. اختياري: أضف `DIRECT_URL` إن كانت قاعدة البيانات تستخدم Pooler. السكربت يستخدم تلقائياً `POSTGRES_URL_NON_POOLING` أو `DATABASE_URL` كبديل.
+3. من **Settings → Build & Development Settings** اجعل **Build Command**:
+   ```bash
+   npm run build
+   ```
+   أو `npm run vercel-build`.
+4. من **Deployments → ⋯ → Redeploy** أعد النشر.
+5. افتح `/api/health` للتأكد: يجب أن يظهر:
+   ```json
+   { "ok": true, "database": "connected", "branches": 1, "menuItems": 107 }
+   ```
+
+> إن ظهر `"database": "unreachable"` فراجع `DATABASE_URL`، وإن ظهرت `menuItems: 0` شغّل `npm run db:setup`.
+
+### بديل يدوي (بدون تغيير Build Command)
+
+ضع رابط قاعدة البيانات في `.env` المحلي ثم:
 
 ```bash
-npm run db:deploy   # ينفّذ prisma migrate deploy
-npm run db:seed     # يزرع 107 أصناف + الحسابات + الطلبات التجريبية
+npm run db:setup
 ```
 
-> ملفات الترحيل جاهزة في `prisma/migrations/`، لذا لا حاجة لـ `migrate dev`.
+ثم أعد نشر Vercel. الأمر ينشئ الجداول ويزرع القائمة تلقائياً.
 
-### ٣. إعداد Vercel
-
-1. اربط مستودع GitHub بالمشروع في [vercel.com/new](https://vercel.com/new).
-2. أضف متغيرات البيئة في **Settings → Environment Variables** لكل من Production و Preview:
-   - `DATABASE_URL` (رابط Pooler)
-   - `DIRECT_URL` (رابط Direct)
-   - `SESSION_SECRET` (اختياري حالياً)
-3. أعد النشر: **Deployments → ⋯ → Redeploy** أو ادفع commit جديداً.
-4. `postinstall` يشغّل `prisma generate` تلقائياً وقت البناء.
-5. بعد النشر افتح `/api/health` للتأكد: يجب أن يظهر `"database": "connected"` و`"menuItems": 107`.
-
-> إن ظهر `"database": "unreachable"` فراجع متغيرات البيئة، وإن ظهرت `menuItems: 0` شغّل `npm run db:deploy && npm run db:seed`.
-
-> ⚠️ **الصور المرفوعة:** مجلد `public/uploads` غير دائم على Vercel. لرفع صور الأصناف في الإنتاج استخدم **Supabase Storage** أو Cloudinary. الصور المرفقة مع المشروع في `public/images` تعمل بشكل طبيعي.
-
-> ملاحظة: المخطط والمبالغ والأعداد الصحيحة والحالات النصية متوافقة مع PostgreSQL دون تغيير منطق التطبيق.
+> ⚠️ **الصور المرفوعة:** مجلد `public/uploads` غير دائم على Vercel. لرفع صور الأصناف في الإنتاج استخدم **Vercel Blob** أو **Cloudinary** أو أي تخزين خارجي. الصور المرفقة مع المشروع في `public/images` تعمل بشكل طبيعي.
 
 ---
 

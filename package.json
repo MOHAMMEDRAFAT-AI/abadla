@@ -4,10 +4,12 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "node scripts/db-setup.mjs && next build",
+    "vercel-build": "node scripts/db-setup.mjs && next build",
     "start": "next start",
     "db:push": "prisma db push",
     "db:deploy": "prisma migrate deploy",
+    "db:setup": "node scripts/db-setup.mjs",
     "db:seed": "node prisma/seed.mjs",
     "db:reset": "prisma db push --force-reset && node prisma/seed.mjs",
     "postinstall": "prisma generate",

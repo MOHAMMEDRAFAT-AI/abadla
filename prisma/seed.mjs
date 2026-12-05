@@ -23,12 +23,8 @@ async function main() {
 
   const branch = await db.branch.upsert({
     where: { code: "ALABDALEH" },
-    update: {
-      name: BRANCH_INFO.name,
-      address: BRANCH_INFO.address,
-      phone: BRANCH_INFO.phone,
-      currency: BRANCH_INFO.currency
-    },
+    // لا نعيد كتابة بيانات الفرع إن كانت موجودة، حتى لا تُفقد تعديلات الإدارة.
+    update: {},
     create: {
       code: "ALABDALEH",
       name: BRANCH_INFO.name,
@@ -114,17 +110,20 @@ async function main() {
   ];
 
   for (const account of accounts) {
-    const passwordHash = await bcrypt.hash(account.password, 10);
-    const user = await db.user.upsert({
-      where: { email: account.email },
-      update: { passwordHash, name: account.name, branchId: branch.id, isActive: true },
-      create: {
-        email: account.email,
-        passwordHash,
-        name: account.name,
-        branchId: branch.id
-      }
-    });
+    const existing = await db.user.findUnique({ where: { email: account.email } });
+    const user = existing
+      ? await db.user.update({
+          where: { email: account.email },
+          data: { name: account.name, branchId: branch.id, isActive: true }
+        })
+      : await db.user.create({
+          data: {
+            email: account.email,
+            passwordHash: await bcrypt.hash(account.password, 10),
+            name: account.name,
+            branchId: branch.id
+          }
+        });
     await db.userRole.upsert({
       where: { userId_roleId: { userId: user.id, roleId: account.roleId } },
       update: {},
