@@ -360,10 +360,12 @@ export function CartSheet({
 export function OrderSuccess({
   orderNumber,
   token,
+  deliveryPin,
   onNewOrder
 }: {
   orderNumber: number;
   token: string;
+  deliveryPin?: string;
   onNewOrder: () => void;
 }) {
   return (
@@ -377,6 +379,11 @@ export function OrderSuccess({
           <p className="font-display text-4xl text-toum">
             طلب رقم <span className="text-saffron tabular-nums">{num(orderNumber)}</span>
           </p>
+          {deliveryPin ? (
+            <p className="mt-2 text-xs font-bold text-toum">
+              رمز متابعة التوصيل: <span className="text-saffron tabular-nums">{deliveryPin}</span> (احتفظ به لتتبع الطلب)
+            </p>
+          ) : null}
           <p className="mt-2 text-xs text-toum/55">
             بانتظار تأكيد الكاشير — يمكنك متابعة الحالة لحظة بلحظة.
           </p>

@@ -18,8 +18,7 @@ const STEPS = [
 const DELIVERY_STEPS = [
   { key: "PENDING", title: "تم استلام الطلب", hint: "بانتظار قبول الكاشير" },
   { key: "IN_PROGRESS", title: "قيد التجهيز", hint: "نحضّر طلبك على الفحم" },
-  { key: "OUT_FOR_DELIVERY", title: "مع عامل الدليفري", hint: "الطلب في طريقه إليك" },
-  { key: "COMPLETED", title: "تم التوصيل", hint: "بالهناء والشفاء" }
+  { key: "DELIVERED", title: "تم التسليم", hint: "بالهناء والشفاء" }
 ];
 
 function stepIndex(status: string) {
@@ -30,8 +29,7 @@ function stepIndex(status: string) {
 }
 
 function deliveryStepIndex(deliveryStatus: string | null) {
-  if (deliveryStatus === "COMPLETED") return 3;
-  if (deliveryStatus === "OUT_FOR_DELIVERY") return 2;
+  if (deliveryStatus === "DELIVERED") return 2;
   if (deliveryStatus === "IN_PROGRESS") return 1;
   return 0;
 }
@@ -155,9 +153,9 @@ export function OrderTracker({
                 <StatusPill
                   status={
                     isDelivery
-                      ? order.deliveryStatus === "COMPLETED"
+                      ? order.deliveryStatus === "DELIVERED"
                         ? "DELIVERED"
-                        : order.deliveryStatus === "IN_PROGRESS" || order.deliveryStatus === "OUT_FOR_DELIVERY"
+                        : order.deliveryStatus === "IN_PROGRESS"
                           ? "CONFIRMED"
                           : "PENDING_CONFIRMATION"
                       : order.status
@@ -176,15 +174,13 @@ export function OrderTracker({
               </div>
               <h1 className="mt-3 text-2xl">
                 {isDelivery
-                  ? order.deliveryStatus === "COMPLETED"
+                  ? order.deliveryStatus === "DELIVERED"
                     ? "تم توصيل طلبك، بالهناء والشفاء"
-                    : order.deliveryStatus === "OUT_FOR_DELIVERY"
-                      ? "طلبك في الطريق إليك"
-                      : order.deliveryStatus === "IN_PROGRESS"
-                        ? "جارٍ تجهيز طلب التوصيل"
-                        : order.paymentStatus === "PAID"
-                          ? "تم الدفع — بانتظار قبول الكاشير"
-                          : "بانتظار إتمام الدفع عبر جوّال باي"
+                    : order.deliveryStatus === "IN_PROGRESS"
+                      ? "جارٍ تجهيز طلب التوصيل"
+                      : order.paymentStatus === "PAID"
+                        ? "تم الدفع — بانتظار قبول الكاشير"
+                        : "بانتظار إتمام الدفع عبر جوّال باي"
                   : order.status === "PENDING_CONFIRMATION"
                     ? "طلبك وصل، وننتظر تأكيد الكاشير"
                     : order.status === "CONFIRMED"
@@ -269,11 +265,9 @@ export function OrderTracker({
                           ? formatTime(order.createdAt)
                           : index === 1 && order.deliveryStartedAt
                             ? formatTime(order.deliveryStartedAt)
-                            : index === 2 && order.deliveryOutAt
-                              ? formatTime(order.deliveryOutAt)
-                              : index === 3 && order.deliveryCompletedAt
-                                ? formatTime(order.deliveryCompletedAt)
-                                : "—"
+                            : index === 2 && order.deliveryCompletedAt
+                              ? formatTime(order.deliveryCompletedAt)
+                              : "—"
                         : index === 0
                           ? formatTime(order.createdAt)
                           : index === 1 && order.confirmedAt

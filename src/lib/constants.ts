@@ -58,8 +58,7 @@ export type OrderChannel = (typeof ORDER_CHANNEL)[keyof typeof ORDER_CHANNEL];
 export const DELIVERY_STATUS = {
   PENDING: "PENDING",
   IN_PROGRESS: "IN_PROGRESS",
-  OUT_FOR_DELIVERY: "OUT_FOR_DELIVERY",
-  COMPLETED: "COMPLETED"
+  DELIVERED: "DELIVERED"
 } as const;
 
 export type DeliveryStatus = (typeof DELIVERY_STATUS)[keyof typeof DELIVERY_STATUS];
@@ -67,8 +66,7 @@ export type DeliveryStatus = (typeof DELIVERY_STATUS)[keyof typeof DELIVERY_STAT
 export const DELIVERY_STATUS_LABEL: Record<string, string> = {
   PENDING: "طلب توصيل جديد",
   IN_PROGRESS: "قيد التجهيز",
-  OUT_FOR_DELIVERY: "مع عامل الدليفري",
-  COMPLETED: "تم التوصيل"
+  DELIVERED: "تم التسليم"
 };
 
 export const PAYMENT_STATUS = {

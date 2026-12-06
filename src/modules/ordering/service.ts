@@ -1,11 +1,12 @@
 import "server-only";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
 import { CUSTOMER_ADDITION_STATUSES, DELIVERY_STATUS, ORDER_CHANNEL, ORDER_STATUS, PAYMENT_STATUS } from "@/lib/constants";
 import { validateTablePin } from "@/lib/table-pin";
 import { initiateJawwalPayment } from "@/modules/payments/service";
+import { getDefaultBranch } from "@/lib/branch";
 import type { PublicOrderView } from "./types";
 
 export type { PublicOrderView } from "./types";
@@ -166,6 +167,8 @@ export type CreatedOrder = {
   createdAt: string;
   channel: string;
   checkoutUrl?: string | null;
+  /** رمز المتابعة لطلبات التوصيل فقط (4 أرقام، يُعرض للعميل مرة واحدة عند الإنشاء) */
+  deliveryPin?: string | null;
 };
 
 export async function createOrder(
@@ -209,6 +212,8 @@ export async function createOrder(
   const channel = input.channel === ORDER_CHANNEL.DELIVERY ? ORDER_CHANNEL.DELIVERY : ORDER_CHANNEL.DINE_IN;
   let table: { id: string; number: number } | null = null;
   let tablePinHash: string | null = null;
+  let deliveryPin: string | null = null;
+  let deliveryPinHash: string | null = null;
   let deliveryName: string | null = null;
   let deliveryPhone: string | null = null;
   let deliveryAddress: string | null = null;
@@ -234,6 +239,9 @@ export async function createOrder(
     if (deliveryName.length < 2 || deliveryPhone.length < 6 || deliveryAddress.length < 5) {
       throw new AppError("بيانات التوصيل غير مكتملة", 422, "BAD_DELIVERY_INFO");
     }
+    // رمز متابعة طلب التوصيل من 4 أرقام فقط، बिना رقم طاولة
+    deliveryPin = randomInt(0, 10000).toString().padStart(4, "0");
+    deliveryPinHash = await bcrypt.hash(deliveryPin, 8);
   }
 
   const lines = await priceLines(branchId, input.items);
@@ -276,6 +284,7 @@ export async function createOrder(
           branchId,
           tableId: table?.id ?? null,
           tablePinHash,
+          deliveryPinHash,
           channel,
           paymentStatus: PAYMENT_STATUS.UNPAID,
           deliveryName,
@@ -372,7 +381,8 @@ export async function createOrder(
       totalMinor: subtotal,
       createdAt: order.createdAt.toISOString(),
       channel,
-      checkoutUrl
+      checkoutUrl,
+      deliveryPin: channel === ORDER_CHANNEL.DELIVERY ? deliveryPin : null
     };
   } catch (error: unknown) {
     // تسابق ضغطتين متتاليتين: نُعيد الطلب الموجود بدل إنشاء نسخة ثانية
@@ -597,7 +607,7 @@ export async function resumeTableOrder(
   pin: string
 ): Promise<{ publicToken: string; orderNumber: number; tableNumber: number }> {
   const cleanPin = pin.trim();
-  if (!/^d{4}$/.test(cleanPin)) {
+  if (!/^\d{4}$/.test(cleanPin)) {
     throw new AppError("رمز الطاولة يجب أن يكون 4 أرقام", 422, "BAD_PIN");
   }
 
@@ -635,4 +645,39 @@ export async function resumeTableOrder(
     orderNumber: order.orderNumber,
     tableNumber: table.number
   };
+}
+
+/**
+ * استعادة جلسة طلب توصيل عبر رمز المتابعة فقط (4 أرقام، بدون رقم طاولة).
+ */
+export async function resumeDeliveryOrder(
+  branchId: string,
+  pin: string
+): Promise<{ publicToken: string; orderNumber: number }> {
+  const cleanPin = pin.trim();
+  if (!/^\d{4}$/.test(cleanPin)) {
+    throw new AppError("رمز التوصيل يجب أن يكون 4 أرقام", 422, "BAD_PIN");
+  }
+
+  const orders = await db.order.findMany({
+    where: {
+      branchId,
+      channel: ORDER_CHANNEL.DELIVERY,
+      paymentStatus: PAYMENT_STATUS.PAID,
+      deliveryPinHash: { not: null },
+      deliveryStatus: { not: DELIVERY_STATUS.DELIVERED }
+    },
+    orderBy: { createdAt: "desc" }
+  });
+
+  for (const order of orders) {
+    if (order.deliveryPinHash && (await bcrypt.compare(cleanPin, order.deliveryPinHash))) {
+      return {
+        publicToken: order.publicToken,
+        orderNumber: order.orderNumber
+      };
+    }
+  }
+
+  throw new AppError("رمز التوصيل غير صحيح أو لا يوجد طلب توصيل نشط", 404, "BAD_DELIVERY_PIN");
 }

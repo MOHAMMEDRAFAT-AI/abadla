@@ -4,13 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import {
   Banknote,
-  CheckCircle2,
   ChefHat,
   Clock3,
   MapPin,
   Phone,
   Printer,
   RefreshCw,
+  ReceiptText,
   Search,
   Truck,
   UserRound,
@@ -22,7 +22,7 @@ import { DELIVERY_STATUS, DELIVERY_STATUS_LABEL } from "@/lib/constants";
 import { formatDate, moneyWithCurrency, num, timeAgo } from "@/lib/money";
 import { Sheet } from "@/components/ui";
 
-type DeliveryFilter = "active" | "PENDING" | "IN_PROGRESS" | "OUT_FOR_DELIVERY" | "COMPLETED";
+type DeliveryFilter = "active" | "PENDING" | "IN_PROGRESS" | "DELIVERED";
 
 export function DeliveryBoard({ initialOrders }: { initialOrders: CashierOrderSummary[] }) {
   const [orders, setOrders] = useState(initialOrders);
@@ -181,25 +181,10 @@ export function DeliveryBoard({ initialOrders }: { initialOrders: CashierOrderSu
     }
   }
 
-  async function completeOrder(orderId: string) {
-    setBusyId(orderId);
-    try {
-      const res = await fetch(`/api/cashier/delivery/${orderId}/complete`, { method: "POST" });
-      const payload = (await res.json()) as { ok: boolean; error?: string };
-      if (!res.ok || !payload.ok) throw new Error(payload.error ?? "تعذّر تأكيد الوصول");
-      await loadOrders();
-      notify("تم تأكيد وصول طلب التوصيل");
-    } catch (e) {
-      notify(e instanceof Error ? e.message : "تعذّر تأكيد الوصول", "error");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
   const filtered = orders
     .filter((o) => {
       const st = o.deliveryStatus ?? DELIVERY_STATUS.PENDING;
-      if (filter === "active") return st !== DELIVERY_STATUS.COMPLETED;
+      if (filter === "active") return st !== DELIVERY_STATUS.DELIVERED;
       return st === filter;
     })
     .filter((o) => {
@@ -217,8 +202,7 @@ export function DeliveryBoard({ initialOrders }: { initialOrders: CashierOrderSu
   const counts = {
     pending: orders.filter((o) => (o.deliveryStatus ?? "PENDING") === "PENDING").length,
     inProgress: orders.filter((o) => o.deliveryStatus === "IN_PROGRESS").length,
-    out: orders.filter((o) => o.deliveryStatus === "OUT_FOR_DELIVERY").length,
-    completed: orders.filter((o) => o.deliveryStatus === "COMPLETED").length
+    delivered: orders.filter((o) => o.deliveryStatus === "DELIVERED").length
   };
 
   return (
@@ -256,11 +240,10 @@ export function DeliveryBoard({ initialOrders }: { initialOrders: CashierOrderSu
         <div className="flex flex-wrap gap-1 rounded-xl bg-ink/5 p-1">
           {(
             [
-              ["active", `النشطة (${num(counts.pending + counts.inProgress + counts.out)})`],
+              ["active", `النشطة (${num(counts.pending + counts.inProgress + counts.delivered)})`],
               ["PENDING", `جديد (${num(counts.pending)})`],
               ["IN_PROGRESS", `قيد التجهيز (${num(counts.inProgress)})`],
-              ["OUT_FOR_DELIVERY", `مع الدليفري (${num(counts.out)})`],
-              ["COMPLETED", `مكتمل (${num(counts.completed)})`]
+              ["DELIVERED", `تم التسليم (${num(counts.delivered)})`]
             ] as const
           ).map(([key, label]) => (
             <button
@@ -329,8 +312,8 @@ export function DeliveryBoard({ initialOrders }: { initialOrders: CashierOrderSu
                           ? "bg-saffron/20 text-[#8a5a05]"
                           : st === "IN_PROGRESS"
                             ? "bg-parsley/15 text-parsley"
-                            : st === "OUT_FOR_DELIVERY"
-                              ? "bg-sumac/15 text-sumac"
+                            : st === "DELIVERED"
+                              ? "bg-ink/10 text-ink/65"
                               : "bg-ink/10 text-ink/65"
                       )}
                     >
@@ -361,6 +344,26 @@ export function DeliveryBoard({ initialOrders }: { initialOrders: CashierOrderSu
                       <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink/40" />
                       <span>{order.deliveryAddress ?? "—"}</span>
                     </div>
+                    {order.items.length > 0 ? (
+                      <div className="mt-2 border-t border-ink/10 pt-2">
+                        <div className="mb-1 flex items-center gap-1 text-[10px] font-bold text-ink/50">
+                          <ReceiptText className="h-3 w-3 shrink-0" /> الأصناف
+                        </div>
+                        <ul className="space-y-1 text-xs text-ink/75">
+                          {order.items.map((item) => (
+                            <li key={item.id} className="flex justify-between items-baseline">
+                              <span className="font-semibold">{item.name}</span>
+                              <span className="text-ink/50">×{item.quantity}</span>
+                              {item.options.length > 0 && (
+                                <span className="ml-1 text-[10px] text-ink/40">
+                                  ({item.options.map((o) => o.name).join("، ")})
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                     {order.driverName ? (
                       <div className="flex items-center gap-2 border-t border-ink/10 pt-2 text-parsley">
                         <Truck className="h-3.5 w-3.5 shrink-0" />
@@ -410,17 +413,6 @@ export function DeliveryBoard({ initialOrders }: { initialOrders: CashierOrderSu
                         className="btn-saffron btn-sm"
                       >
                         <Truck className="h-3.5 w-3.5" /> تسليم لعامل الدليفري
-                      </button>
-                    ) : null}
-
-                    {st === "OUT_FOR_DELIVERY" ? (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => completeOrder(order.id)}
-                        className="btn-ink btn-sm"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> تأكيد وصول الطلب
                       </button>
                     ) : null}
                   </div>

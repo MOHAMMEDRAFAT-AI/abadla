@@ -13,8 +13,7 @@ export async function GET(request: Request) {
     const allowed: string[] = [
       DELIVERY_STATUS.PENDING,
       DELIVERY_STATUS.IN_PROGRESS,
-      DELIVERY_STATUS.OUT_FOR_DELIVERY,
-      DELIVERY_STATUS.COMPLETED
+      DELIVERY_STATUS.DELIVERED
     ];
     const orders = await getDeliveryQueue(
       user.branchId,

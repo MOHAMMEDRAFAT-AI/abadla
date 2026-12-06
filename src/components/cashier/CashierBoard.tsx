@@ -29,8 +29,7 @@ type Stats = {
   paidToday: number;
   deliveryNew: number;
   deliveryInProgress: number;
-  deliveryOut: number;
-  deliveryCompletedToday: number;
+  deliveryDeliveredToday: number;
 };
 
 export function CashierBoard({
@@ -338,8 +337,7 @@ export function CashierBoard({
         <span className="flex flex-wrap items-center gap-3 text-[11px] text-ink/60">
           <span>جديد: <strong className="text-ink">{num(stats.deliveryNew)}</strong></span>
           <span>قيد التجهيز: <strong className="text-ink">{num(stats.deliveryInProgress)}</strong></span>
-          <span>مع الدليفري: <strong className="text-ink">{num(stats.deliveryOut)}</strong></span>
-          <span>مكتمل اليوم: <strong className="text-parsley">{num(stats.deliveryCompletedToday)}</strong></span>
+          <span>تم التسليم اليوم: <strong className="text-parsley">{num(stats.deliveryDeliveredToday)}</strong></span>
           <span className="font-bold text-sumac">فتح لوحة التوصيل ←</span>
         </span>
       </a>

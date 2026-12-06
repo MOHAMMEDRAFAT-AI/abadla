@@ -13,6 +13,15 @@ export type CashierOrderSummary = {
   createdAt: string;
   totalMinor: number;
   itemsCount: number;
+  items: {
+    id: string;
+    name: string;
+    quantity: number;
+    unitPriceMinor: number;
+    lineTotalMinor: number;
+    note: string | null;
+    options: { name: string; priceDeltaMinor: number }[];
+  }[];
   note: string | null;
   version: number;
   pendingAdditionCount: number;

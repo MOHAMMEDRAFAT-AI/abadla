@@ -245,8 +245,9 @@ model Order {
   deliveryName   String?
   deliveryPhone  String?
   deliveryAddress String?
-  deliveryStatus String?  // PENDING | IN_PROGRESS | OUT_FOR_DELIVERY | COMPLETED
+  deliveryStatus String?  // PENDING | IN_PROGRESS | DELIVERED
   driverName     String?
+  deliveryPinHash String?   // رمز متابعة طلب التوصيل (4 أرقام، مشفر)
   deliveryStartedAt   DateTime?
   deliveryOutAt       DateTime?
   deliveryCompletedAt DateTime?

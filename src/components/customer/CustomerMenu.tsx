@@ -50,7 +50,7 @@ export function CustomerMenu({
   const [cartOpen, setCartOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<{ token: string; number: number } | null>(null);
+  const [success, setSuccess] = useState<{ token: string; number: number; deliveryPin?: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const idempotencyKey = useRef(makeKey());
@@ -283,7 +283,7 @@ export function CustomerMenu({
       });
       const payload = (await response.json()) as {
         ok: boolean;
-        data?: { publicToken: string; orderNumber: number; checkoutUrl?: string | null };
+        data?: { publicToken: string; orderNumber: number; checkoutUrl?: string | null; deliveryPin?: string | null };
         error?: string;
       };
       if (!response.ok || !payload.ok || !payload.data) {
@@ -302,7 +302,7 @@ export function CustomerMenu({
         window.location.href = payload.data.checkoutUrl;
         return;
       }
-      setSuccess({ token: payload.data.publicToken, number: payload.data.orderNumber });
+      setSuccess({ token: payload.data.publicToken, number: payload.data.orderNumber, deliveryPin: payload.data.deliveryPin ?? undefined });
       setCartOpen(false);
       setCart([]);
       setTablePin("");
@@ -747,6 +747,7 @@ export function CustomerMenu({
         <OrderSuccess
           orderNumber={success.number}
           token={success.token}
+          deliveryPin={success.deliveryPin}
           onNewOrder={() => setSuccess(null)}
         />
       ) : null}
