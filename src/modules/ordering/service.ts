@@ -1,8 +1,10 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
+import bcrypt from "bcryptjs";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
 import { CUSTOMER_ADDITION_STATUSES, DELIVERY_STATUS, ORDER_CHANNEL, ORDER_STATUS, PAYMENT_STATUS } from "@/lib/constants";
+import { validateTablePin } from "@/lib/table-pin";
 import { initiateJawwalPayment } from "@/modules/payments/service";
 import type { PublicOrderView } from "./types";
 
@@ -18,6 +20,7 @@ export type CreateOrderItemInput = {
 export type CreateOrderInput = {
   channel?: "DINE_IN" | "DELIVERY";
   tableId?: string;
+  tablePin?: string;
   deliveryName?: string;
   deliveryPhone?: string;
   deliveryAddress?: string;
@@ -205,6 +208,7 @@ export async function createOrder(
 
   const channel = input.channel === ORDER_CHANNEL.DELIVERY ? ORDER_CHANNEL.DELIVERY : ORDER_CHANNEL.DINE_IN;
   let table: { id: string; number: number } | null = null;
+  let tablePinHash: string | null = null;
   let deliveryName: string | null = null;
   let deliveryPhone: string | null = null;
   let deliveryAddress: string | null = null;
@@ -216,6 +220,12 @@ export async function createOrder(
         })
       : null;
     if (!found) throw new AppError("رقم الطاولة غير صالح", 422, "BAD_TABLE");
+
+    const pinResult = validateTablePin(input.tablePin ?? "");
+    if (!pinResult.ok) {
+      throw new AppError(pinResult.error, 422, "WEAK_TABLE_PIN");
+    }
+    tablePinHash = await bcrypt.hash(pinResult.pin, 8);
     table = found;
   } else {
     deliveryName = input.deliveryName?.trim().slice(0, 120) ?? "";
@@ -234,6 +244,24 @@ export async function createOrder(
 
   try {
     const order = await db.$transaction(async (tx) => {
+      if (channel === ORDER_CHANNEL.DINE_IN && table) {
+        const occupied = await tx.order.findFirst({
+          where: {
+            tableId: table.id,
+            channel: ORDER_CHANNEL.DINE_IN,
+            status: { not: ORDER_STATUS.PAID }
+          },
+          select: { id: true }
+        });
+        if (occupied) {
+          throw new AppError(
+            "هذه الطاولة مشغولة حالياً بطلب قائم — يمكنك متابعة الطلب برقم الطاولة والرمز",
+            409,
+            "TABLE_OCCUPIED"
+          );
+        }
+      }
+
       const sequence = await tx.orderSequence.upsert({
         where: { branchId_dateKey: { branchId, dateKey } },
         create: { branchId, dateKey, lastNumber: 1 },
@@ -247,6 +275,7 @@ export async function createOrder(
           dateKey,
           branchId,
           tableId: table?.id ?? null,
+          tablePinHash,
           channel,
           paymentStatus: PAYMENT_STATUS.UNPAID,
           deliveryName,
@@ -556,5 +585,54 @@ export async function getPublicOrder(token: string): Promise<PublicOrderView | n
     items,
     canAddItems,
     additionsPending: order.pendingAdditionCount > 0
+  };
+}
+
+/**
+ * استعادة جلسة طلب طاولة نشط عبر رقم الطاولة ورمز الدخول (4 أرقام).
+ */
+export async function resumeTableOrder(
+  branchId: string,
+  tableNumber: number,
+  pin: string
+): Promise<{ publicToken: string; orderNumber: number; tableNumber: number }> {
+  const cleanPin = pin.trim();
+  if (!/^d{4}$/.test(cleanPin)) {
+    throw new AppError("رمز الطاولة يجب أن يكون 4 أرقام", 422, "BAD_PIN");
+  }
+
+  const table = await db.diningTable.findFirst({
+    where: { branchId, number: tableNumber, isActive: true }
+  });
+  if (!table) {
+    throw new AppError("رقم الطاولة غير موجود", 404, "TABLE_NOT_FOUND");
+  }
+
+  const order = await db.order.findFirst({
+    where: {
+      branchId,
+      tableId: table.id,
+      channel: ORDER_CHANNEL.DINE_IN,
+      status: { not: ORDER_STATUS.PAID }
+    },
+    orderBy: { createdAt: "desc" }
+  });
+
+  if (!order) {
+    throw new AppError("لا يوجد طلب نشط لهذه الطاولة حالياً", 404, "NO_ACTIVE_ORDER");
+  }
+  if (!order.tablePinHash) {
+    throw new AppError("هذا الطلب لا يملك رمز استعادة", 403, "NO_PIN");
+  }
+
+  const matched = await bcrypt.compare(cleanPin, order.tablePinHash);
+  if (!matched) {
+    throw new AppError("رمز الطاولة غير صحيح", 401, "BAD_PIN");
+  }
+
+  return {
+    publicToken: order.publicToken,
+    orderNumber: order.orderNumber,
+    tableNumber: table.number
   };
 }

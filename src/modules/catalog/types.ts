@@ -39,6 +39,7 @@ export type TableView = {
   id: string;
   number: number;
   label: string | null;
+  isOccupied: boolean;
 };
 
 export type CartLine = {

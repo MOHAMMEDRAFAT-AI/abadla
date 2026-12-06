@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowDown, Clock, Flame, Plus, ShoppingBag, Sparkles, Utensils } from "lucide-react";
+import { ArrowDown, Clock, Flame, KeyRound, Plus, ShoppingBag, Sparkles, Utensils } from "lucide-react";
+import { validateTablePin } from "@/lib/table-pin";
+import { Sheet } from "@/components/ui";
 import type { CartLine, CategoryView, MenuItemView, TableView } from "@/modules/catalog/types";
 import { CURRENCY, money, moneyWithCurrency, num } from "@/lib/money";
 import { DEFAULT_ITEM_IMAGE } from "@/lib/constants";
@@ -33,6 +35,12 @@ export function CustomerMenu({
   const [cart, setCart] = useState<CartLine[]>([]);
   const [channel, setChannel] = useState<"DINE_IN" | "DELIVERY">("DINE_IN");
   const [tableId, setTableId] = useState(addToOrder?.tableId ?? "");
+  const [tablePin, setTablePin] = useState("");
+  const [resumeOpen, setResumeOpen] = useState(false);
+  const [resumeTableNumber, setResumeTableNumber] = useState("");
+  const [resumePin, setResumePin] = useState("");
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
   const [deliveryName, setDeliveryName] = useState("");
   const [deliveryPhone, setDeliveryPhone] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState("");
@@ -54,7 +62,7 @@ export function CustomerMenu({
       if (raw) {
         const saved = JSON.parse(raw) as { cart?: CartLine[]; tableId?: string; note?: string };
         if (Array.isArray(saved.cart)) setCart(saved.cart);
-        if (!addToOrder && saved.tableId && tables.some((table) => table.id === saved.tableId)) {
+        if (!addToOrder && saved.tableId && tables.some((table) => table.id === saved.tableId && !table.isOccupied)) {
           setTableId(saved.tableId);
         }
         if (typeof saved.note === "string") setNote(saved.note);
@@ -150,6 +158,41 @@ export function CustomerMenu({
     setCart((current) => current.filter((line) => line.key !== key));
   }
 
+  async function handleResumeOrder() {
+    if (resuming) return;
+    const numVal = Number(resumeTableNumber.trim());
+    if (!Number.isInteger(numVal) || numVal < 1) {
+      setResumeError("أدخل رقم طاولة صحيحاً");
+      return;
+    }
+    if (!/^\d{4}$/.test(resumePin.trim())) {
+      setResumeError("أدخل رمز الطاولة المكون من 4 أرقام");
+      return;
+    }
+    setResuming(true);
+    setResumeError(null);
+    try {
+      const response = await fetch("/api/orders/resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tableNumber: numVal, pin: resumePin.trim() })
+      });
+      const payload = (await response.json()) as {
+        ok: boolean;
+        data?: { publicToken: string };
+        error?: string;
+      };
+      if (!response.ok || !payload.ok || !payload.data) {
+        throw new Error(payload.error ?? "تعذّر العثور على الطلب");
+      }
+      window.location.href = `/order/${encodeURIComponent(payload.data.publicToken)}`;
+    } catch (e) {
+      setResumeError(e instanceof Error ? e.message : "تعذّر العثور على الطلب");
+    } finally {
+      setResuming(false);
+    }
+  }
+
   function scrollToCategory(id: string) {
     setActiveCategory(id);
     document.getElementById(`category-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -158,9 +201,21 @@ export function CustomerMenu({
   async function submitOrder() {
     if (submittingRef.current) return;
     const effectiveChannel = addToOrder ? "DINE_IN" : channel;
-    if (effectiveChannel === "DINE_IN" && !tableId) {
-      setError("اختر رقم الطاولة أولاً");
-      return;
+    if (effectiveChannel === "DINE_IN" && !addToOrder) {
+      if (!tableId) {
+        setError("اختر رقم الطاولة أولاً");
+        return;
+      }
+      const selected = tables.find((t) => t.id === tableId);
+      if (selected?.isOccupied) {
+        setError("هذه الطاولة مشغولة حالياً بطلب قائم");
+        return;
+      }
+      const pinCheck = validateTablePin(tablePin);
+      if (!pinCheck.ok) {
+        setError(pinCheck.error);
+        return;
+      }
     }
     if (
       effectiveChannel === "DELIVERY" &&
@@ -217,6 +272,7 @@ export function CustomerMenu({
         body: JSON.stringify({
           channel: effectiveChannel,
           tableId: effectiveChannel === "DINE_IN" ? tableId : undefined,
+          tablePin: effectiveChannel === "DINE_IN" ? tablePin : undefined,
           deliveryName: effectiveChannel === "DELIVERY" ? deliveryName : undefined,
           deliveryPhone: effectiveChannel === "DELIVERY" ? deliveryPhone : undefined,
           deliveryAddress: effectiveChannel === "DELIVERY" ? deliveryAddress : undefined,
@@ -249,6 +305,7 @@ export function CustomerMenu({
       setSuccess({ token: payload.data.publicToken, number: payload.data.orderNumber });
       setCartOpen(false);
       setCart([]);
+      setTablePin("");
       setNote("");
       idempotencyKey.current = makeKey();
       try {
@@ -286,14 +343,28 @@ export function CustomerMenu({
         <div className="grill-lines absolute inset-0 opacity-50" aria-hidden />
         <div className="absolute -left-24 top-16 h-72 w-72 rounded-full bg-saffron/10 blur-3xl" aria-hidden />
         <div className="relative mx-auto max-w-6xl px-5 pb-9 pt-5 sm:px-8">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <Brand />
-            <a
-              href="/login"
-              className="hidden items-center gap-1.5 text-[11px] font-medium text-toum/45 transition hover:text-saffron sm:inline-flex"
-            >
-              <Utensils className="h-3.5 w-3.5" /> دخول الكاشير
-            </a>
+            <div className="flex items-center gap-3">
+              {!addToOrder ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResumeError(null);
+                    setResumeOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-saffron/40 bg-saffron/15 px-3 py-1.5 text-[11px] font-bold text-saffron transition hover:bg-saffron/25"
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> متابعة طلبي
+                </button>
+              ) : null}
+              <a
+                href="/login"
+                className="hidden items-center gap-1.5 text-[11px] font-medium text-toum/45 transition hover:text-saffron sm:inline-flex"
+              >
+                <Utensils className="h-3.5 w-3.5" /> دخول الكاشير
+              </a>
+            </div>
           </div>
 
           <div className="mt-9 grid items-center gap-8 md:mt-12 md:grid-cols-[1.1fr_.9fr]">
@@ -559,6 +630,8 @@ export function CustomerMenu({
         isAddingToExisting={Boolean(addToOrder)}
         tableId={tableId}
         onTableChange={setTableId}
+        tablePin={tablePin}
+        onTablePinChange={setTablePin}
         deliveryName={deliveryName}
         onDeliveryNameChange={setDeliveryName}
         deliveryPhone={deliveryPhone}
@@ -574,6 +647,101 @@ export function CustomerMenu({
         error={error}
         totalMinor={totalMinor}
       />
+
+      <Sheet
+        open={resumeOpen}
+        onClose={() => setResumeOpen(false)}
+        title="العودة إلى طلب الطاولة"
+        subtitle="أدخل رقم الطاولة والرمز السري (4 أرقام) لمتابعة طلبك أو الإضافة إليه"
+        footer={
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setResumeOpen(false)}
+              className="btn-ghost flex-1"
+            >
+              إلغاء
+            </button>
+            <button
+              type="button"
+              onClick={handleResumeOrder}
+              disabled={resuming}
+              className="btn-saffron flex-1"
+            >
+              {resuming ? "جارٍ التحقق…" : "فتح طلبي"}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4 px-5 py-5">
+          {tables.some((t) => t.isOccupied) ? (
+            <div>
+              <p className="mb-2 text-xs font-bold text-ink/70">الطاولات المشغولة حالياً</p>
+              <div className="flex flex-wrap gap-2">
+                {tables
+                  .filter((t) => t.isOccupied)
+                  .map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setResumeTableNumber(String(t.number))}
+                      className={
+                        resumeTableNumber === String(t.number)
+                          ? "rounded-xl bg-ink px-3 py-1.5 text-xs font-bold text-saffron"
+                          : "rounded-xl border border-ink/15 bg-white px-3 py-1.5 text-xs font-semibold text-ink/75 hover:border-ink/35"
+                      }
+                    >
+                      طاولة {num(t.number)}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div>
+            <label htmlFor="resume-table-num" className="mb-1.5 block text-xs font-bold">
+              رقم الطاولة
+            </label>
+            <input
+              id="resume-table-num"
+              type="number"
+              min={1}
+              inputMode="numeric"
+              dir="ltr"
+              value={resumeTableNumber}
+              onChange={(e) => setResumeTableNumber(e.target.value)}
+              placeholder="مثال: 3"
+              className="field text-center text-base font-bold tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="resume-pin" className="mb-1.5 block text-xs font-bold">
+              رمز الطاولة السري (4 أرقام)
+            </label>
+            <input
+              id="resume-pin"
+              type="password"
+              inputMode="numeric"
+              dir="ltr"
+              maxLength={4}
+              value={resumePin}
+              onChange={(e) => setResumePin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleResumeOrder();
+              }}
+              placeholder="••••"
+              className="field text-center font-display text-2xl tracking-[0.4em] tabular-nums"
+            />
+          </div>
+
+          {resumeError ? (
+            <p className="rounded-xl bg-sumac/10 px-3 py-2 text-xs font-semibold text-sumac">
+              {resumeError}
+            </p>
+          ) : null}
+        </div>
+      </Sheet>
 
       {success ? (
         <OrderSuccess

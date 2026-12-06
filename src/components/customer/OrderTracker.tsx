@@ -404,7 +404,12 @@ export function OrderTracker({
           </a>
         </div>
 
-        <p className="mt-6 flex items-center justify-center gap-1.5 text-center text-[10px] text-ink/35">
+        {!isDelivery && order.status !== "PAID" ? (
+          <p className="mt-5 text-center text-[11px] text-ink/50">
+            يمكنك العودة لهذه الصفحة في أي وقت من القائمة الرئيسية عبر رقم الطاولة والرمز السري.
+          </p>
+        ) : null}
+        <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-[10px] text-ink/35">
           <Flame className="h-3 w-3 text-sumac" />
           تحديث تلقائي لحالة الطلب — لا حاجة لتحديث الصفحة.
         </p>

@@ -239,6 +239,7 @@ model Order {
   dateKey        String   // YYYY-MM-DD بتوقيت الرياض — الترقيم يومي لكل فرع
   branchId       String
   tableId        String?
+  tablePinHash   String?
   channel        String   @default("DINE_IN") // DINE_IN | DELIVERY
   paymentStatus  String   @default("UNPAID") // UNPAID | PAID | FAILED
   deliveryName   String?

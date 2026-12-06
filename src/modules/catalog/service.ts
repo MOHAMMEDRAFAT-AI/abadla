@@ -57,10 +57,30 @@ export async function getMenu(branchId: string): Promise<CategoryView[]> {
 }
 
 export async function getTables(branchId: string) {
-  return db.diningTable.findMany({
-    where: { branchId, isActive: true },
-    orderBy: { number: "asc" }
-  });
+  const [tables, activeOrders] = await Promise.all([
+    db.diningTable.findMany({
+      where: { branchId, isActive: true },
+      orderBy: { number: "asc" }
+    }),
+    db.order.findMany({
+      where: {
+        branchId,
+        channel: "DINE_IN",
+        status: { not: "PAID" },
+        tableId: { not: null }
+      },
+      select: { tableId: true }
+    })
+  ]);
+  const occupiedIds = new Set(
+    activeOrders.map((o) => o.tableId).filter((id): id is string => Boolean(id))
+  );
+  return tables.map((table) => ({
+    id: table.id,
+    number: table.number,
+    label: table.label,
+    isOccupied: occupiedIds.has(table.id)
+  }));
 }
 
 export async function getCatalogForCashier(branchId: string) {

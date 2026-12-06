@@ -1,6 +1,7 @@
 "use client";
 
-import { Trash2, ShoppingBag, ArrowLeft, Check, Truck, Utensils } from "lucide-react";
+import { Trash2, ShoppingBag, ArrowLeft, Check, Lock, Truck, Utensils } from "lucide-react";
+import { validateTablePin } from "@/lib/table-pin";
 import type { CartLine, TableView } from "@/modules/catalog/types";
 import { money, moneyWithCurrency, num } from "@/lib/money";
 import { DEFAULT_ITEM_IMAGE } from "@/lib/constants";
@@ -16,6 +17,8 @@ export function CartSheet({
   isAddingToExisting = false,
   tableId,
   onTableChange,
+  tablePin,
+  onTablePinChange,
   deliveryName,
   onDeliveryNameChange,
   deliveryPhone,
@@ -40,6 +43,8 @@ export function CartSheet({
   isAddingToExisting?: boolean;
   tableId: string;
   onTableChange: (id: string) => void;
+  tablePin: string;
+  onTablePinChange: (v: string) => void;
   deliveryName: string;
   onDeliveryNameChange: (v: string) => void;
   deliveryPhone: string;
@@ -59,7 +64,12 @@ export function CartSheet({
     deliveryName.trim().length >= 2 &&
     deliveryPhone.trim().length >= 6 &&
     deliveryAddress.trim().length >= 5;
-  const canSubmit = channel === "DELIVERY" ? deliveryReady : Boolean(tableId);
+  const selectedTable = tables.find((t) => t.id === tableId);
+  const pinCheck = validateTablePin(tablePin);
+  const dineInReady =
+    isAddingToExisting ||
+    (Boolean(tableId) && !selectedTable?.isOccupied && pinCheck.ok);
+  const canSubmit = channel === "DELIVERY" ? deliveryReady : dineInReady;
   const count = lines.reduce((sum, line) => sum + line.quantity, 0);
 
   return (
@@ -99,7 +109,13 @@ export function CartSheet({
             </button>
             {!canSubmit ? (
               <p className="mt-2 text-center text-[11px] text-sumac">
-                {channel === "DELIVERY" ? "أكمل بيانات التوصيل أولاً" : "اختر رقم الطاولة أولاً"}
+                {channel === "DELIVERY"
+                  ? "أكمل بيانات التوصيل أولاً"
+                  : !tableId || selectedTable?.isOccupied
+                    ? "اختر طاولة متاحة أولاً"
+                    : pinCheck.ok
+                      ? "أكمل البيانات"
+                      : pinCheck.error}
               </p>
             ) : (
               <p className="mt-2 text-center text-[11px] text-ink/40">
@@ -265,20 +281,55 @@ export function CartSheet({
                   <button
                     key={table.id}
                     type="button"
+                    disabled={table.isOccupied}
                     onClick={() => onTableChange(table.id)}
                     className={
-                      tableId === table.id
-                        ? "relative rounded-xl bg-ink py-3 text-sm font-bold text-toum shadow-lg"
-                        : "rounded-xl border border-ink/12 bg-white/70 py-3 text-sm font-semibold text-ink/70 transition hover:border-ink/30 hover:text-ink"
+                      table.isOccupied
+                        ? "relative cursor-not-allowed rounded-xl border border-ink/8 bg-ink/5 py-2.5 text-sm font-semibold text-ink/30"
+                        : tableId === table.id
+                          ? "relative rounded-xl bg-ink py-3 text-sm font-bold text-toum shadow-lg"
+                          : "rounded-xl border border-ink/12 bg-white/70 py-3 text-sm font-semibold text-ink/70 transition hover:border-ink/30 hover:text-ink"
                     }
                   >
-                    {tableId === table.id ? (
+                    {tableId === table.id && !table.isOccupied ? (
                       <Check className="absolute right-1 top-1 h-3 w-3 text-saffron" strokeWidth={3} />
                     ) : null}
-                    <span className="tabular-nums">{num(table.number)}</span>
+                    <span className="block tabular-nums">{num(table.number)}</span>
+                    {table.isOccupied ? (
+                      <span className="mt-0.5 block text-[9px] font-bold text-sumac/75">مشغولة</span>
+                    ) : null}
                   </button>
                 ))}
               </div>
+
+              {!isAddingToExisting ? (
+                <div className="mt-5 rounded-2xl border border-ink/10 bg-white/70 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="table-pin" className="inline-flex items-center gap-1.5 text-sm font-bold">
+                      <Lock className="h-3.5 w-3.5 text-sumac" /> رمز الطاولة السري (4 أرقام)
+                    </label>
+                    <span className="text-[10px] text-ink/45">للعودة لطلبك لاحقاً</span>
+                  </div>
+                  <input
+                    id="table-pin"
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    maxLength={4}
+                    value={tablePin}
+                    onChange={(e) => onTablePinChange(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                    placeholder="مثال: 4829"
+                    className="field mt-2 text-center font-display text-xl tracking-[0.4em] tabular-nums"
+                  />
+                  {tablePin.length > 0 && !pinCheck.ok ? (
+                    <p className="mt-1.5 text-[11px] font-semibold text-sumac">{pinCheck.error}</p>
+                  ) : (
+                    <p className="mt-1.5 text-[10px] text-ink/45">
+                      أدخل 4 أرقام غير متتالية أو متكررة (مثل 1234 أو 1111) لحماية جلسة طاولتك.
+                    </p>
+                  )}
+                </div>
+              ) : null}
             </div>
           )}
 
