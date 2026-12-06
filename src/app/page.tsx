@@ -26,7 +26,7 @@ export default async function HomePage({
   let addToOrder: { token: string; orderNumber: number; tableId: string } | null = null;
   if (add) {
     const order = await getPublicOrder(add);
-    if (order?.canAddItems) {
+    if (order?.canAddItems && order.tableId) {
       addToOrder = { token: add, orderNumber: order.orderNumber, tableId: order.tableId };
     }
   }

@@ -1,6 +1,6 @@
 "use client";
 
-import { Trash2, ShoppingBag, ArrowLeft, Check } from "lucide-react";
+import { Trash2, ShoppingBag, ArrowLeft, Check, Truck, Utensils } from "lucide-react";
 import type { CartLine, TableView } from "@/modules/catalog/types";
 import { money, moneyWithCurrency, num } from "@/lib/money";
 import { DEFAULT_ITEM_IMAGE } from "@/lib/constants";
@@ -11,8 +11,17 @@ export function CartSheet({
   onClose,
   lines,
   tables,
+  channel,
+  onChannelChange,
+  isAddingToExisting = false,
   tableId,
   onTableChange,
+  deliveryName,
+  onDeliveryNameChange,
+  deliveryPhone,
+  onDeliveryPhoneChange,
+  deliveryAddress,
+  onDeliveryAddressChange,
   note,
   onNoteChange,
   onQuantity,
@@ -26,8 +35,17 @@ export function CartSheet({
   onClose: () => void;
   lines: CartLine[];
   tables: TableView[];
+  channel: "DINE_IN" | "DELIVERY";
+  onChannelChange: (channel: "DINE_IN" | "DELIVERY") => void;
+  isAddingToExisting?: boolean;
   tableId: string;
   onTableChange: (id: string) => void;
+  deliveryName: string;
+  onDeliveryNameChange: (v: string) => void;
+  deliveryPhone: string;
+  onDeliveryPhoneChange: (v: string) => void;
+  deliveryAddress: string;
+  onDeliveryAddressChange: (v: string) => void;
   note: string;
   onNoteChange: (note: string) => void;
   onQuantity: (key: string, quantity: number) => void;
@@ -37,6 +55,11 @@ export function CartSheet({
   error: string | null;
   totalMinor: number;
 }) {
+  const deliveryReady =
+    deliveryName.trim().length >= 2 &&
+    deliveryPhone.trim().length >= 6 &&
+    deliveryAddress.trim().length >= 5;
+  const canSubmit = channel === "DELIVERY" ? deliveryReady : Boolean(tableId);
   const count = lines.reduce((sum, line) => sum + line.quantity, 0);
 
   return (
@@ -62,17 +85,27 @@ export function CartSheet({
             <button
               type="button"
               onClick={onSubmit}
-              disabled={submitting || !tableId}
+              disabled={submitting || !canSubmit}
               className="btn-saffron w-full justify-between"
             >
-              <span>{submitting ? "جارٍ إرسال الطلب…" : "تأكيد وإرسال الطلب"}</span>
+              <span>
+                {submitting
+                  ? "جارٍ إرسال الطلب…"
+                  : channel === "DELIVERY"
+                    ? "الدفع عبر جوّال باي وإرسال الطلب"
+                    : "تأكيد وإرسال الطلب"}
+              </span>
               <ArrowLeft className="h-4 w-4" />
             </button>
-            {!tableId ? (
-              <p className="mt-2 text-center text-[11px] text-sumac">اختر رقم الطاولة أولاً</p>
+            {!canSubmit ? (
+              <p className="mt-2 text-center text-[11px] text-sumac">
+                {channel === "DELIVERY" ? "أكمل بيانات التوصيل أولاً" : "اختر رقم الطاولة أولاً"}
+              </p>
             ) : (
               <p className="mt-2 text-center text-[11px] text-ink/40">
-                لن يتم خصم أي مبلغ الآن — الكاشير سيراجع طلبك ويؤكده.
+                {channel === "DELIVERY"
+                  ? "سيتم تحويلك لإتمام الدفع عبر جوّال باي."
+                  : "لن يتم خصم أي مبلغ الآن — الكاشير سيراجع طلبك ويؤكده."}
               </p>
             )}
           </div>
@@ -142,31 +175,112 @@ export function CartSheet({
             ))}
           </ul>
 
-          <div className="mt-2 border-t border-dashed border-ink/15 pt-5">
-            <div className="mb-3 flex items-baseline justify-between">
-              <h3 className="text-base">رقم الطاولة</h3>
-              <span className="text-[11px] text-ink/45">أين نجلس طلبك؟</span>
-            </div>
-            <div className="grid grid-cols-5 gap-2 sm:grid-cols-7">
-              {tables.map((table) => (
+          {!isAddingToExisting ? (
+            <div className="mt-2 border-t border-dashed border-ink/15 pt-5">
+              <h3 className="mb-3 text-base">نوع الطلب</h3>
+              <div className="grid grid-cols-2 gap-2">
                 <button
-                  key={table.id}
                   type="button"
-                  onClick={() => onTableChange(table.id)}
+                  onClick={() => onChannelChange("DINE_IN")}
                   className={
-                    tableId === table.id
-                      ? "relative rounded-xl bg-ink py-3 text-sm font-bold text-toum shadow-lg"
-                      : "rounded-xl border border-ink/12 bg-white/70 py-3 text-sm font-semibold text-ink/70 transition hover:border-ink/30 hover:text-ink"
+                    channel === "DINE_IN"
+                      ? "flex items-center justify-center gap-2 rounded-xl bg-ink py-3 text-xs font-bold text-toum shadow-md"
+                      : "flex items-center justify-center gap-2 rounded-xl border border-ink/12 bg-white/70 py-3 text-xs font-semibold text-ink/65 hover:border-ink/30"
                   }
                 >
-                  {tableId === table.id ? (
-                    <Check className="absolute right-1 top-1 h-3 w-3 text-saffron" strokeWidth={3} />
-                  ) : null}
-                  <span className="tabular-nums">{num(table.number)}</span>
+                  <Utensils className="h-4 w-4" /> داخل المطعم (طاولة)
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => onChannelChange("DELIVERY")}
+                  className={
+                    channel === "DELIVERY"
+                      ? "flex items-center justify-center gap-2 rounded-xl bg-ink py-3 text-xs font-bold text-toum shadow-md"
+                      : "flex items-center justify-center gap-2 rounded-xl border border-ink/12 bg-white/70 py-3 text-xs font-semibold text-ink/65 hover:border-ink/30"
+                  }
+                >
+                  <Truck className="h-4 w-4" /> توصيل (دليفري)
+                </button>
+              </div>
             </div>
-          </div>
+          ) : null}
+
+          {channel === "DELIVERY" && !isAddingToExisting ? (
+            <div className="mt-5 space-y-3 border-t border-dashed border-ink/15 pt-5">
+              <div className="flex items-baseline justify-between">
+                <h3 className="text-base">بيانات التوصيل</h3>
+                <span className="text-[11px] text-ink/45">الدفع المسبق عبر جوّال باي</span>
+              </div>
+              <div>
+                <label htmlFor="delivery-name" className="mb-1 block text-xs font-bold">
+                  اسم المستلم
+                </label>
+                <input
+                  id="delivery-name"
+                  value={deliveryName}
+                  onChange={(e) => onDeliveryNameChange(e.target.value)}
+                  maxLength={120}
+                  placeholder="الاسم الكامل"
+                  className="field text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="delivery-phone" className="mb-1 block text-xs font-bold">
+                  رقم الجوال
+                </label>
+                <input
+                  id="delivery-phone"
+                  type="tel"
+                  dir="ltr"
+                  value={deliveryPhone}
+                  onChange={(e) => onDeliveryPhoneChange(e.target.value)}
+                  maxLength={40}
+                  placeholder="059xxxxxxx"
+                  className="field text-left text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="delivery-address" className="mb-1 block text-xs font-bold">
+                  عنوان التوصيل
+                </label>
+                <textarea
+                  id="delivery-address"
+                  rows={2}
+                  value={deliveryAddress}
+                  onChange={(e) => onDeliveryAddressChange(e.target.value)}
+                  maxLength={300}
+                  placeholder="الحي، الشارع، أقرب معلم…"
+                  className="field resize-none text-xs"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="mt-2 border-t border-dashed border-ink/15 pt-5">
+              <div className="mb-3 flex items-baseline justify-between">
+                <h3 className="text-base">رقم الطاولة</h3>
+                <span className="text-[11px] text-ink/45">أين نجلس طلبك؟</span>
+              </div>
+              <div className="grid grid-cols-5 gap-2 sm:grid-cols-7">
+                {tables.map((table) => (
+                  <button
+                    key={table.id}
+                    type="button"
+                    onClick={() => onTableChange(table.id)}
+                    className={
+                      tableId === table.id
+                        ? "relative rounded-xl bg-ink py-3 text-sm font-bold text-toum shadow-lg"
+                        : "rounded-xl border border-ink/12 bg-white/70 py-3 text-sm font-semibold text-ink/70 transition hover:border-ink/30 hover:text-ink"
+                    }
+                  >
+                    {tableId === table.id ? (
+                      <Check className="absolute right-1 top-1 h-3 w-3 text-saffron" strokeWidth={3} />
+                    ) : null}
+                    <span className="tabular-nums">{num(table.number)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="mt-6">
             <label htmlFor="order-note" className="mb-2 block text-base font-bold">

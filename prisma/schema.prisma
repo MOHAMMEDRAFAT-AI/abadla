@@ -238,7 +238,17 @@ model Order {
   orderNumber    Int
   dateKey        String   // YYYY-MM-DD بتوقيت الرياض — الترقيم يومي لكل فرع
   branchId       String
-  tableId        String
+  tableId        String?
+  channel        String   @default("DINE_IN") // DINE_IN | DELIVERY
+  paymentStatus  String   @default("UNPAID") // UNPAID | PAID | FAILED
+  deliveryName   String?
+  deliveryPhone  String?
+  deliveryAddress String?
+  deliveryStatus String?  // PENDING | IN_PROGRESS | OUT_FOR_DELIVERY | COMPLETED
+  driverName     String?
+  deliveryStartedAt   DateTime?
+  deliveryOutAt       DateTime?
+  deliveryCompletedAt DateTime?
   customerId     String?
   status         String   @default("PENDING_CONFIRMATION")
   note           String?
@@ -256,7 +266,7 @@ model Order {
   pendingAdditionAt    DateTime?
 
   branch      Branch       @relation(fields: [branchId], references: [id])
-  table       DiningTable  @relation(fields: [tableId], references: [id])
+  table       DiningTable? @relation(fields: [tableId], references: [id])
   customer    Customer?    @relation(fields: [customerId], references: [id])
   deliveredBy User?        @relation("OrderDeliveredBy", fields: [deliveredByUserId], references: [id])
   paidBy      User?        @relation("OrderPaidBy", fields: [paidByUserId], references: [id])
@@ -265,6 +275,7 @@ model Order {
 
   @@unique([branchId, dateKey, orderNumber])
   @@index([branchId, status, createdAt])
+  @@index([branchId, channel, deliveryStatus])
   @@index([branchId, dateKey])
 }
 
@@ -376,10 +387,13 @@ model InvoiceEdit {
 model Payment {
   id          String   @id @default(cuid())
   invoiceId   String
-  method      String   // CASH | CARD | ...
+  method      String   // CASH | CARD | JAWWAL_PAY
+  provider    String   @default("CASH") // CASH | CARD | JAWWAL_PAY
   amountMinor Int
   status      String   @default("COMPLETED")
   reference   String?
+  externalRef String?
+  rawResponse String?
   createdAt   DateTime @default(now())
 
   invoice Invoice @relation(fields: [invoiceId], references: [id])

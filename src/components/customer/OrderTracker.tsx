@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { Banknote, Bell, Check, ChefHat, Clock3, Flame, Plus, ReceiptText, Utensils, ArrowRight } from "lucide-react";
+import { Banknote, Bell, Check, ChefHat, Clock3, Flame, MapPin, Phone, Plus, ReceiptText, Truck, UserRound, Utensils, ArrowRight } from "lucide-react";
+import { DELIVERY_STATUS_LABEL } from "@/lib/constants";
 import type { PublicOrderView } from "@/modules/ordering/types";
 import { formatTime, moneyWithCurrency, num, timeAgo } from "@/lib/money";
 import { Brand, StatusPill } from "@/components/ui";
@@ -14,10 +15,24 @@ const STEPS = [
   { key: "PAID", title: "تم الدفع", hint: "شكراً لزيارتكم" }
 ];
 
+const DELIVERY_STEPS = [
+  { key: "PENDING", title: "تم استلام الطلب", hint: "بانتظار قبول الكاشير" },
+  { key: "IN_PROGRESS", title: "قيد التجهيز", hint: "نحضّر طلبك على الفحم" },
+  { key: "OUT_FOR_DELIVERY", title: "مع عامل الدليفري", hint: "الطلب في طريقه إليك" },
+  { key: "COMPLETED", title: "تم التوصيل", hint: "بالهناء والشفاء" }
+];
+
 function stepIndex(status: string) {
   if (status === "PAID") return 3;
   if (status === "DELIVERED") return 2;
   if (status === "CONFIRMED") return 1;
+  return 0;
+}
+
+function deliveryStepIndex(deliveryStatus: string | null) {
+  if (deliveryStatus === "COMPLETED") return 3;
+  if (deliveryStatus === "OUT_FOR_DELIVERY") return 2;
+  if (deliveryStatus === "IN_PROGRESS") return 1;
   return 0;
 }
 
@@ -79,7 +94,9 @@ export function OrderTracker({
     };
   }, [token, refresh]);
 
-  const current = stepIndex(order.status);
+  const isDelivery = order.channel === "DELIVERY";
+  const steps = isDelivery ? DELIVERY_STEPS : STEPS;
+  const current = isDelivery ? deliveryStepIndex(order.deliveryStatus) : stepIndex(order.status);
 
   return (
     <div className="min-h-dvh bg-toum pb-16">
@@ -106,7 +123,15 @@ export function OrderTracker({
             </p>
             <div className="mt-3 flex items-center justify-center gap-2 text-xs text-toum/55">
               <span className="inline-flex items-center gap-1">
-                <Utensils className="h-3.5 w-3.5" /> طاولة {num(order.tableNumber)}
+                {isDelivery ? (
+                  <>
+                    <Truck className="h-3.5 w-3.5" /> توصيل دليفري
+                  </>
+                ) : (
+                  <>
+                    <Utensils className="h-3.5 w-3.5" /> طاولة {num(order.tableNumber ?? 0)}
+                  </>
+                )}
               </span>
               <span className="text-toum/20">·</span>
               <span className="inline-flex items-center gap-1">
@@ -126,24 +151,60 @@ export function OrderTracker({
         >
           <div className="flex items-start justify-between gap-3">
             <div>
-              <StatusPill status={order.status} />
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusPill
+                  status={
+                    isDelivery
+                      ? order.deliveryStatus === "COMPLETED"
+                        ? "DELIVERED"
+                        : order.deliveryStatus === "IN_PROGRESS" || order.deliveryStatus === "OUT_FOR_DELIVERY"
+                          ? "CONFIRMED"
+                          : "PENDING_CONFIRMATION"
+                      : order.status
+                  }
+                  label={
+                    isDelivery
+                      ? DELIVERY_STATUS_LABEL[order.deliveryStatus ?? "PENDING"] ?? "توصيل"
+                      : undefined
+                  }
+                />
+                {isDelivery && order.paymentStatus === "PAID" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-parsley/30 bg-parsley/12 px-2.5 py-1 text-[11px] font-semibold text-parsley">
+                    <Banknote className="h-3 w-3" /> مدفوع عبر جوّال باي
+                  </span>
+                ) : null}
+              </div>
               <h1 className="mt-3 text-2xl">
-                {order.status === "PENDING_CONFIRMATION"
-                  ? "طلبك وصل، وننتظر تأكيد الكاشير"
-                  : order.status === "CONFIRMED"
-                    ? "تم اعتماد طلبك — جارٍ تجهيزه"
-                    : order.status === "PAID"
-                      ? "تم الدفع، شكراً لزيارتكم"
-                      : "تم تسليم طلبك، بالهناء والشفاء"}
+                {isDelivery
+                  ? order.deliveryStatus === "COMPLETED"
+                    ? "تم توصيل طلبك، بالهناء والشفاء"
+                    : order.deliveryStatus === "OUT_FOR_DELIVERY"
+                      ? "طلبك في الطريق إليك"
+                      : order.deliveryStatus === "IN_PROGRESS"
+                        ? "جارٍ تجهيز طلب التوصيل"
+                        : order.paymentStatus === "PAID"
+                          ? "تم الدفع — بانتظار قبول الكاشير"
+                          : "بانتظار إتمام الدفع عبر جوّال باي"
+                  : order.status === "PENDING_CONFIRMATION"
+                    ? "طلبك وصل، وننتظر تأكيد الكاشير"
+                    : order.status === "CONFIRMED"
+                      ? "تم اعتماد طلبك — جارٍ تجهيزه"
+                      : order.status === "PAID"
+                        ? "تم الدفع، شكراً لزيارتكم"
+                        : "تم تسليم طلبك، بالهناء والشفاء"}
               </h1>
               <p className="mt-1 text-xs text-ink/45">
-                {order.status === "PENDING_CONFIRMATION"
-                  ? "يمكنك تعديل الطلب مع الكاشير قبل التأكيد."
-                  : order.status === "CONFIRMED"
-                    ? "يمكنك إضافة أصناف جديدة إلى طلبك قبل الدفع."
-                    : order.status === "PAID"
-                      ? `دُفع ${timeAgo(order.paidAt ?? order.createdAt)}`
-                      : `سُلّم ${timeAgo(order.deliveredAt ?? order.createdAt)}`}
+                {isDelivery
+                  ? order.driverName
+                    ? `عامل التوصيل: ${order.driverName}`
+                    : "سيتولى الكاشير قبول الطلب وإرساله مع عامل الدليفري."
+                  : order.status === "PENDING_CONFIRMATION"
+                    ? "يمكنك تعديل الطلب مع الكاشير قبل التأكيد."
+                    : order.status === "CONFIRMED"
+                      ? "يمكنك إضافة أصناف جديدة إلى طلبك قبل الدفع."
+                      : order.status === "PAID"
+                        ? `دُفع ${timeAgo(order.paidAt ?? order.createdAt)}`
+                        : `سُلّم ${timeAgo(order.deliveredAt ?? order.createdAt)}`}
               </p>
             </div>
             <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-saffron/15 text-saffron">
@@ -160,12 +221,12 @@ export function OrderTracker({
           </div>
 
           <ol className="mt-6 space-y-0">
-            {STEPS.map((step, index) => {
+            {steps.map((step, index) => {
               const done = index < current;
               const active = index === current;
               return (
                 <li key={step.key} className="relative flex gap-3 pb-5 last:pb-0">
-                  {index < STEPS.length - 1 ? (
+                  {index < steps.length - 1 ? (
                     <span
                       className={clsx(
                         "absolute right-[13px] top-7 h-full w-px",
@@ -203,15 +264,25 @@ export function OrderTracker({
                       <p className="mt-0.5 text-[11px] text-ink/40">{step.hint}</p>
                     </div>
                     <span className="text-[10px] tabular-nums text-ink/35">
-                      {index === 0
-                        ? formatTime(order.createdAt)
-                        : index === 1 && order.confirmedAt
-                          ? formatTime(order.confirmedAt)
-                          : index === 2 && order.deliveredAt
-                            ? formatTime(order.deliveredAt)
-                            : index === 3 && order.paidAt
-                              ? formatTime(order.paidAt)
-                              : "—"}
+                      {isDelivery
+                        ? index === 0
+                          ? formatTime(order.createdAt)
+                          : index === 1 && order.deliveryStartedAt
+                            ? formatTime(order.deliveryStartedAt)
+                            : index === 2 && order.deliveryOutAt
+                              ? formatTime(order.deliveryOutAt)
+                              : index === 3 && order.deliveryCompletedAt
+                                ? formatTime(order.deliveryCompletedAt)
+                                : "—"
+                        : index === 0
+                          ? formatTime(order.createdAt)
+                          : index === 1 && order.confirmedAt
+                            ? formatTime(order.confirmedAt)
+                            : index === 2 && order.deliveredAt
+                              ? formatTime(order.deliveredAt)
+                              : index === 3 && order.paidAt
+                                ? formatTime(order.paidAt)
+                                : "—"}
                     </span>
                   </div>
                 </li>
@@ -219,6 +290,51 @@ export function OrderTracker({
             })}
           </ol>
         </section>
+
+        {isDelivery ? (
+          <section className="mt-4 rounded-[1.6rem] border border-ink/10 bg-white p-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="inline-flex items-center gap-2 text-base">
+                <Truck className="h-4 w-4 text-sumac" /> بيانات التوصيل
+              </h2>
+              {order.paymentStatus === "PAID" ? (
+                <span className="rounded-full bg-parsley/12 px-2.5 py-0.5 text-[10px] font-bold text-parsley">
+                  مدفوع عبر جوّال باي
+                </span>
+              ) : null}
+            </div>
+            <div className="grid gap-2.5 text-xs text-ink/75 sm:grid-cols-2">
+              <div className="flex items-center gap-2">
+                <UserRound className="h-4 w-4 shrink-0 text-ink/40" />
+                <span>المستلم: <strong>{order.deliveryName ?? "—"}</strong></span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Phone className="h-4 w-4 shrink-0 text-ink/40" />
+                {order.deliveryPhone ? (
+                  <a
+                    href={`tel:${order.deliveryPhone}`}
+                    dir="ltr"
+                    className="font-bold text-sumac hover:underline"
+                  >
+                    {order.deliveryPhone}
+                  </a>
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+              <div className="flex items-start gap-2 sm:col-span-2">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-ink/40" />
+                <span>العنوان: {order.deliveryAddress ?? "—"}</span>
+              </div>
+              {order.driverName ? (
+                <div className="flex items-center gap-2 sm:col-span-2">
+                  <Truck className="h-4 w-4 shrink-0 text-parsley" />
+                  <span>عامل الدليفري: <strong>{order.driverName}</strong></span>
+                </div>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
 
         {order.additionsPending ? (
           <div className="mt-4 flex items-center gap-2 rounded-2xl border border-saffron/40 bg-saffron/15 px-4 py-3 text-xs font-semibold text-[#8a5a05]">

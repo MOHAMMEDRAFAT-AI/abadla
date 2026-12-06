@@ -38,6 +38,8 @@ async function orderSnapshot(token: string): Promise<Snapshot | null> {
     where: { publicToken: token },
     select: {
       status: true,
+      deliveryStatus: true,
+      paymentStatus: true,
       updatedAt: true,
       confirmedAt: true,
       deliveredAt: true,

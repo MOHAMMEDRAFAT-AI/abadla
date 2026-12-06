@@ -48,6 +48,35 @@ export const CUSTOMER_ADDITION_STATUSES: string[] = [
   ORDER_STATUS.DELIVERED
 ];
 
+export const ORDER_CHANNEL = {
+  DINE_IN: "DINE_IN",
+  DELIVERY: "DELIVERY"
+} as const;
+
+export type OrderChannel = (typeof ORDER_CHANNEL)[keyof typeof ORDER_CHANNEL];
+
+export const DELIVERY_STATUS = {
+  PENDING: "PENDING",
+  IN_PROGRESS: "IN_PROGRESS",
+  OUT_FOR_DELIVERY: "OUT_FOR_DELIVERY",
+  COMPLETED: "COMPLETED"
+} as const;
+
+export type DeliveryStatus = (typeof DELIVERY_STATUS)[keyof typeof DELIVERY_STATUS];
+
+export const DELIVERY_STATUS_LABEL: Record<string, string> = {
+  PENDING: "طلب توصيل جديد",
+  IN_PROGRESS: "قيد التجهيز",
+  OUT_FOR_DELIVERY: "مع عامل الدليفري",
+  COMPLETED: "تم التوصيل"
+};
+
+export const PAYMENT_STATUS = {
+  UNPAID: "UNPAID",
+  PAID: "PAID",
+  FAILED: "FAILED"
+} as const;
+
 export const INVOICE_STATUS = {
   DRAFT: "DRAFT",
   ISSUED: "ISSUED"

@@ -2,7 +2,8 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
-import { CUSTOMER_ADDITION_STATUSES, ORDER_STATUS } from "@/lib/constants";
+import { CUSTOMER_ADDITION_STATUSES, DELIVERY_STATUS, ORDER_CHANNEL, ORDER_STATUS, PAYMENT_STATUS } from "@/lib/constants";
+import { initiateJawwalPayment } from "@/modules/payments/service";
 import type { PublicOrderView } from "./types";
 
 export type { PublicOrderView } from "./types";
@@ -15,9 +16,14 @@ export type CreateOrderItemInput = {
 };
 
 export type CreateOrderInput = {
-  tableId: string;
+  channel?: "DINE_IN" | "DELIVERY";
+  tableId?: string;
+  deliveryName?: string;
+  deliveryPhone?: string;
+  deliveryAddress?: string;
   note?: string;
   items: CreateOrderItemInput[];
+  origin?: string;
 };
 
 type PricedOption = {
@@ -155,6 +161,8 @@ export type CreatedOrder = {
   publicToken: string;
   totalMinor: number;
   createdAt: string;
+  channel: string;
+  checkoutUrl?: string | null;
 };
 
 export async function createOrder(
@@ -172,19 +180,51 @@ export async function createOrder(
     include: { invoice: true }
   });
   if (existing) {
+    let checkoutUrl: string | null = null;
+    if (existing.channel === ORDER_CHANNEL.DELIVERY && existing.paymentStatus !== PAYMENT_STATUS.PAID) {
+      const payment = await initiateJawwalPayment({
+        orderId: existing.id,
+        orderNumber: existing.orderNumber,
+        amountMinor: existing.invoice?.totalMinor ?? 0,
+        customerName: existing.deliveryName ?? "زبون",
+        customerPhone: existing.deliveryPhone ?? "",
+        origin: input.origin ?? ""
+      });
+      checkoutUrl = payment.checkoutUrl;
+    }
     return {
       id: existing.id,
       orderNumber: existing.orderNumber,
       publicToken: existing.publicToken,
       totalMinor: existing.invoice?.totalMinor ?? 0,
-      createdAt: existing.createdAt.toISOString()
+      createdAt: existing.createdAt.toISOString(),
+      channel: existing.channel,
+      checkoutUrl
     };
   }
 
-  const table = await db.diningTable.findFirst({
-    where: { id: input.tableId, branchId, isActive: true }
-  });
-  if (!table) throw new AppError("رقم الطاولة غير صالح", 422, "BAD_TABLE");
+  const channel = input.channel === ORDER_CHANNEL.DELIVERY ? ORDER_CHANNEL.DELIVERY : ORDER_CHANNEL.DINE_IN;
+  let table: { id: string; number: number } | null = null;
+  let deliveryName: string | null = null;
+  let deliveryPhone: string | null = null;
+  let deliveryAddress: string | null = null;
+
+  if (channel === ORDER_CHANNEL.DINE_IN) {
+    const found = input.tableId
+      ? await db.diningTable.findFirst({
+          where: { id: input.tableId, branchId, isActive: true }
+        })
+      : null;
+    if (!found) throw new AppError("رقم الطاولة غير صالح", 422, "BAD_TABLE");
+    table = found;
+  } else {
+    deliveryName = input.deliveryName?.trim().slice(0, 120) ?? "";
+    deliveryPhone = input.deliveryPhone?.trim().slice(0, 40) ?? "";
+    deliveryAddress = input.deliveryAddress?.trim().slice(0, 300) ?? "";
+    if (deliveryName.length < 2 || deliveryPhone.length < 6 || deliveryAddress.length < 5) {
+      throw new AppError("بيانات التوصيل غير مكتملة", 422, "BAD_DELIVERY_INFO");
+    }
+  }
 
   const lines = await priceLines(branchId, input.items);
   const subtotal = lines.reduce((sum, l) => sum + l.lineTotalMinor, 0);
@@ -206,7 +246,13 @@ export async function createOrder(
           orderNumber,
           dateKey,
           branchId,
-          tableId: table.id,
+          tableId: table?.id ?? null,
+          channel,
+          paymentStatus: PAYMENT_STATUS.UNPAID,
+          deliveryName,
+          deliveryPhone,
+          deliveryAddress,
+          deliveryStatus: channel === ORDER_CHANNEL.DELIVERY ? DELIVERY_STATUS.PENDING : null,
           status: ORDER_STATUS.PENDING,
           note,
           publicToken,
@@ -270,19 +316,34 @@ export async function createOrder(
           entityType: "Order",
           entityId: created.id,
           action: "ORDER_CREATED",
-          afterJson: JSON.stringify({ orderNumber, table: table.number, subtotal })
+          afterJson: JSON.stringify({ orderNumber, channel, table: table?.number ?? null, subtotal })
         }
       });
 
       return created;
     }, { maxWait: 5000, timeout: 20000 });
 
+    let checkoutUrl: string | null = null;
+    if (channel === ORDER_CHANNEL.DELIVERY) {
+      const payment = await initiateJawwalPayment({
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        amountMinor: subtotal,
+        customerName: deliveryName ?? "زبون",
+        customerPhone: deliveryPhone ?? "",
+        origin: input.origin ?? ""
+      });
+      checkoutUrl = payment.checkoutUrl;
+    }
+
     return {
       id: order.id,
       orderNumber: order.orderNumber,
       publicToken: order.publicToken,
       totalMinor: subtotal,
-      createdAt: order.createdAt.toISOString()
+      createdAt: order.createdAt.toISOString(),
+      channel,
+      checkoutUrl
     };
   } catch (error: unknown) {
     // تسابق ضغطتين متتاليتين: نُعيد الطلب الموجود بدل إنشاء نسخة ثانية
@@ -297,7 +358,8 @@ export async function createOrder(
           orderNumber: raced.orderNumber,
           publicToken: raced.publicToken,
           totalMinor: raced.invoice?.totalMinor ?? 0,
-          createdAt: raced.createdAt.toISOString()
+          createdAt: raced.createdAt.toISOString(),
+          channel: raced.channel
         };
       }
     }
@@ -466,13 +528,25 @@ export async function getPublicOrder(token: string): Promise<PublicOrderView | n
     : originalItems.reduce((sum, item) => sum + item.lineTotalMinor, 0);
 
   const canAddItems =
-    CUSTOMER_ADDITION_STATUSES.includes(order.status) && !order.invoice?.lockedAt;
+    order.channel === ORDER_CHANNEL.DINE_IN &&
+    CUSTOMER_ADDITION_STATUSES.includes(order.status) &&
+    !order.invoice?.lockedAt;
 
   return {
     orderNumber: order.orderNumber,
     status: order.status,
-    tableNumber: order.table.number,
+    channel: order.channel,
+    paymentStatus: order.paymentStatus,
+    tableNumber: order.table?.number ?? null,
     tableId: order.tableId,
+    deliveryName: order.deliveryName,
+    deliveryPhone: order.deliveryPhone,
+    deliveryAddress: order.deliveryAddress,
+    deliveryStatus: order.deliveryStatus,
+    driverName: order.driverName,
+    deliveryStartedAt: order.deliveryStartedAt?.toISOString() ?? null,
+    deliveryOutAt: order.deliveryOutAt?.toISOString() ?? null,
+    deliveryCompletedAt: order.deliveryCompletedAt?.toISOString() ?? null,
     createdAt: order.createdAt.toISOString(),
     confirmedAt: order.confirmedAt?.toISOString() ?? null,
     deliveredAt: order.deliveredAt?.toISOString() ?? null,

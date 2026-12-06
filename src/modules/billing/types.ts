@@ -1,7 +1,14 @@
 export type CashierOrderSummary = {
   id: string;
   orderNumber: number;
-  tableNumber: number;
+  tableNumber: number | null;
+  channel: string;
+  paymentStatus: string;
+  deliveryName: string | null;
+  deliveryPhone: string | null;
+  deliveryAddress: string | null;
+  deliveryStatus: string | null;
+  driverName: string | null;
   status: string;
   createdAt: string;
   totalMinor: number;
@@ -16,6 +23,9 @@ export type CashierOrderDetail = {
     id: string;
     orderNumber: number;
     status: string;
+    channel: string;
+    paymentStatus: string;
+    paymentProvider: string | null;
     note: string | null;
     createdAt: string;
     confirmedAt: string | null;
@@ -23,8 +33,16 @@ export type CashierOrderDetail = {
     paidAt: string | null;
     paidByName: string | null;
     pendingAdditionCount: number;
-    tableNumber: number;
+    tableNumber: number | null;
     tableLabel: string | null;
+    deliveryName: string | null;
+    deliveryPhone: string | null;
+    deliveryAddress: string | null;
+    deliveryStatus: string | null;
+    driverName: string | null;
+    deliveryStartedAt: string | null;
+    deliveryOutAt: string | null;
+    deliveryCompletedAt: string | null;
     publicToken: string;
   };
   originalItems: {

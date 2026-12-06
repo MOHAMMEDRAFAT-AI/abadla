@@ -12,7 +12,9 @@ import {
   CreditCard,
   FileText,
   Lock,
+  MapPin,
   Pencil,
+  Phone,
   Plus,
   Printer,
   Trash2,
@@ -306,7 +308,13 @@ export function OrderEditor({
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl">طاولة {num(detail.order.tableNumber)}</h2>
+              <h2 className="text-xl">
+                {detail.order.channel === "DELIVERY"
+                  ? "طلب توصيل (دليفري)"
+                  : detail.order.tableNumber != null
+                    ? `طاولة ${num(detail.order.tableNumber)}`
+                    : "بدون طاولة"}
+              </h2>
               <StatusPill status={detail.order.status} />
             </div>
             <p className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink/45">
@@ -355,6 +363,41 @@ export function OrderEditor({
       </div>
 
       <div className="px-5 py-4">
+        {detail.order.channel === "DELIVERY" ? (
+          <div className="mb-3 rounded-xl border border-ink/12 bg-toum/60 p-3 text-xs">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-ink">
+                <Truck className="h-4 w-4 text-sumac" /> بيانات التوصيل
+              </span>
+              {detail.order.paymentStatus === "PAID" ? (
+                <span className="rounded-full bg-parsley/15 px-2 py-0.5 text-[10px] font-bold text-parsley">
+                  مدفوع عبر {detail.order.paymentProvider === "JAWWAL_PAY" ? "جوّال باي" : "الدفع الإلكتروني"}
+                </span>
+              ) : null}
+            </div>
+            <div className="grid gap-1.5 text-ink/75 sm:grid-cols-2">
+              <div className="flex items-center gap-1.5">
+                <UserRound className="h-3.5 w-3.5 text-ink/40" />
+                <span>المستلم: <strong>{detail.order.deliveryName ?? "—"}</strong></span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Phone className="h-3.5 w-3.5 text-ink/40" />
+                <span dir="ltr">{detail.order.deliveryPhone ?? "—"}</span>
+              </div>
+              <div className="flex items-start gap-1.5 sm:col-span-2">
+                <MapPin className="mt-0.5 h-3.5 w-3.5 text-ink/40" />
+                <span>العنوان: {detail.order.deliveryAddress ?? "—"}</span>
+              </div>
+              {detail.order.driverName ? (
+                <div className="flex items-center gap-1.5 sm:col-span-2 text-parsley">
+                  <Truck className="h-3.5 w-3.5" />
+                  <span>عامل الدليفري: <strong>{detail.order.driverName}</strong></span>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         {detail.order.note ? (
           <div className="mb-3 rounded-xl border border-saffron/25 bg-saffron/10 px-3 py-2 text-xs text-ink/70">
             <span className="font-bold">ملاحظة الزبون: </span>
@@ -634,7 +677,7 @@ export function OrderEditor({
                 <button type="button" onClick={printReceipt} className="btn-ghost btn-sm">
                   <Printer className="h-3.5 w-3.5" /> طباعة الفاتورة
                 </button>
-                {detail.order.status === "CONFIRMED" ? (
+                {detail.order.status === "CONFIRMED" && detail.order.channel !== "DELIVERY" ? (
                   <button
                     type="button"
                     onClick={() => setDialog("deliver")}
@@ -710,7 +753,11 @@ export function OrderEditor({
         open={dialog === "deliver"}
         onClose={() => setDialog(null)}
         title="تسجيل تسليم الطلب"
-        subtitle={`طلب رقم ${num(detail.order.orderNumber)} · طاولة ${num(detail.order.tableNumber)}`}
+        subtitle={
+          detail.order.channel === "DELIVERY"
+            ? `طلب رقم ${num(detail.order.orderNumber)} · توصيل`
+            : `طلب رقم ${num(detail.order.orderNumber)} · طاولة ${num(detail.order.tableNumber ?? 0)}`
+        }
         footer={
           <div className="flex gap-2">
             <button type="button" onClick={() => setDialog(null)} className="btn-ghost flex-1">
@@ -737,7 +784,11 @@ export function OrderEditor({
         open={dialog === "pay"}
         onClose={() => setDialog(null)}
         title="تسجيل الدفع وقفل الفاتورة"
-        subtitle={`طلب رقم ${num(detail.order.orderNumber)} · طاولة ${num(detail.order.tableNumber)}`}
+        subtitle={
+          detail.order.channel === "DELIVERY"
+            ? `طلب رقم ${num(detail.order.orderNumber)} · توصيل`
+            : `طلب رقم ${num(detail.order.orderNumber)} · طاولة ${num(detail.order.tableNumber ?? 0)}`
+        }
         footer={
           <div className="flex gap-2">
             <button type="button" onClick={() => setDialog(null)} className="btn-ghost flex-1">

@@ -311,6 +311,84 @@ async function main() {
     });
   }
 
+  // طلب توصيل تجريبي مدفوع مسبقاً عبر جوّال باي
+  if (first && second) {
+    seq += 1;
+    const deliveryLines = [
+      { menuItem: first, qty: 2, note: "ثوم إضافي", total: first.basePriceMinor * 2 },
+      { menuItem: second, qty: 1, note: null, total: second.basePriceMinor }
+    ];
+    const deliveryTotal = deliveryLines.reduce((sum, l) => sum + l.total, 0);
+    const now = new Date();
+    const deliveryOrder = await db.order.create({
+      data: {
+        orderNumber: seq,
+        dateKey,
+        branchId: branch.id,
+        tableId: null,
+        channel: "DELIVERY",
+        paymentStatus: "PAID",
+        deliveryName: "خالد العبادلة",
+        deliveryPhone: "0599123456",
+        deliveryAddress: "خانيونس — القرارة — شارع البحر",
+        deliveryStatus: "PENDING",
+        status: "PENDING_CONFIRMATION",
+        note: "الاتصال عند الوصول",
+        paidAt: now,
+        publicToken: `seed-delivery-${seq}-${Math.random().toString(36).slice(2, 10)}`,
+        idempotencyKey: `seed-delivery-${dateKey}-${seq}`,
+        items: {
+          create: deliveryLines.map((line) => ({
+            menuItemId: line.menuItem.id,
+            nameSnapshot: line.menuItem.name,
+            unitPriceMinor: line.menuItem.basePriceMinor,
+            quantity: line.qty,
+            note: line.note,
+            lineTotalMinor: line.total
+          }))
+        }
+      }
+    });
+    const deliveryInvoice = await db.invoice.create({
+      data: {
+        orderId: deliveryOrder.id,
+        branchId: branch.id,
+        invoiceNumber: seq,
+        dateKey,
+        status: "ISSUED",
+        subtotalMinor: deliveryTotal,
+        totalMinor: deliveryTotal,
+        note: "طلب توصيل مدفوع مسبقاً",
+        issuedAt: now,
+        lockedAt: now,
+        paidAt: now,
+        items: {
+          create: deliveryLines.map((line, index) => ({
+            menuItemId: line.menuItem.id,
+            nameSnapshot: line.menuItem.name,
+            unitPriceMinor: line.menuItem.basePriceMinor,
+            quantity: line.qty,
+            note: line.note,
+            lineTotalMinor: line.total,
+            source: "CUSTOMER",
+            sortOrder: index
+          }))
+        }
+      }
+    });
+    await db.payment.create({
+      data: {
+        invoiceId: deliveryInvoice.id,
+        method: "JAWWAL_PAY",
+        provider: "JAWWAL_PAY",
+        amountMinor: deliveryTotal,
+        status: "COMPLETED",
+        reference: `SEED-JP-${seq}`,
+        externalRef: `SEED-JP-${seq}`
+      }
+    });
+  }
+
   await db.orderSequence.upsert({
     where: { branchId_dateKey: { branchId: branch.id, dateKey } },
     update: { lastNumber: seq },

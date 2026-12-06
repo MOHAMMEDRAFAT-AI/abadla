@@ -22,7 +22,16 @@ import { ORDER_STATUS_SHORT } from "@/lib/constants";
 import { OrderEditor } from "@/components/cashier/OrderEditor";
 
 type Filter = "active" | "pending" | "confirmed" | "delivered";
-type Stats = { pending: number; confirmed: number; deliveredToday: number; paidToday: number };
+type Stats = {
+  pending: number;
+  confirmed: number;
+  deliveredToday: number;
+  paidToday: number;
+  deliveryNew: number;
+  deliveryInProgress: number;
+  deliveryOut: number;
+  deliveryCompletedToday: number;
+};
 
 export function CashierBoard({
   initialOrders,
@@ -245,7 +254,9 @@ export function CashierBoard({
       if (!term) return true;
       return (
         String(order.orderNumber).includes(term) ||
-        String(order.tableNumber).includes(term) ||
+        String(order.tableNumber ?? "").includes(term) ||
+        (order.deliveryName ?? "").includes(term) ||
+        (order.deliveryPhone ?? "").includes(term) ||
         (order.note ?? "").includes(term)
       );
     });
@@ -315,6 +326,23 @@ export function CashierBoard({
           onClick={() => setFilter("active")}
         />
       </div>
+
+      <a
+        href="/cashier/delivery"
+        className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-ink/10 bg-white/70 px-4 py-2.5 text-xs transition hover:border-saffron/50 hover:bg-white"
+      >
+        <span className="inline-flex items-center gap-2 font-bold text-ink">
+          <Truck className="h-4 w-4 text-sumac" />
+          طلبات التوصيل (الدليفري)
+        </span>
+        <span className="flex flex-wrap items-center gap-3 text-[11px] text-ink/60">
+          <span>جديد: <strong className="text-ink">{num(stats.deliveryNew)}</strong></span>
+          <span>قيد التجهيز: <strong className="text-ink">{num(stats.deliveryInProgress)}</strong></span>
+          <span>مع الدليفري: <strong className="text-ink">{num(stats.deliveryOut)}</strong></span>
+          <span>مكتمل اليوم: <strong className="text-parsley">{num(stats.deliveryCompletedToday)}</strong></span>
+          <span className="font-bold text-sumac">فتح لوحة التوصيل ←</span>
+        </span>
+      </a>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[330px_1fr] xl:grid-cols-[360px_1fr]">
         <aside className="surface flex flex-col overflow-hidden bg-white/70 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)]">
@@ -404,7 +432,11 @@ export function CashierBoard({
                           active ? "text-toum/45" : "text-ink/40"
                         )}
                       >
-                        طاولة {num(order.tableNumber)} · {timeAgo(order.createdAt)}
+                        {order.channel === "DELIVERY"
+                          ? `توصيل · ${order.deliveryName ?? "بدون اسم"}`
+                          : order.tableNumber != null
+                            ? `طاولة ${num(order.tableNumber)}`
+                            : "بدون طاولة"} · {timeAgo(order.createdAt)}
                       </p>
                     </div>
                     <div className="flex flex-col items-end gap-1">

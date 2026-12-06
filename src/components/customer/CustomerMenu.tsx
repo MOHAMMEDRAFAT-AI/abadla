@@ -31,7 +31,11 @@ export function CustomerMenu({
   addToOrder?: AddToOrderTarget;
 }) {
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [channel, setChannel] = useState<"DINE_IN" | "DELIVERY">("DINE_IN");
   const [tableId, setTableId] = useState(addToOrder?.tableId ?? "");
+  const [deliveryName, setDeliveryName] = useState("");
+  const [deliveryPhone, setDeliveryPhone] = useState("");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
   const [note, setNote] = useState("");
   const [activeCategory, setActiveCategory] = useState(categories[0]?.id ?? "");
   const [configItem, setConfigItem] = useState<MenuItemView | null>(null);
@@ -153,8 +157,18 @@ export function CustomerMenu({
 
   async function submitOrder() {
     if (submittingRef.current) return;
-    if (!tableId) {
+    const effectiveChannel = addToOrder ? "DINE_IN" : channel;
+    if (effectiveChannel === "DINE_IN" && !tableId) {
       setError("اختر رقم الطاولة أولاً");
+      return;
+    }
+    if (
+      effectiveChannel === "DELIVERY" &&
+      (deliveryName.trim().length < 2 ||
+        deliveryPhone.trim().length < 6 ||
+        deliveryAddress.trim().length < 5)
+    ) {
+      setError("أكمل بيانات التوصيل أولاً");
       return;
     }
     if (!cart.length) {
@@ -201,7 +215,11 @@ export function CustomerMenu({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          tableId,
+          channel: effectiveChannel,
+          tableId: effectiveChannel === "DINE_IN" ? tableId : undefined,
+          deliveryName: effectiveChannel === "DELIVERY" ? deliveryName : undefined,
+          deliveryPhone: effectiveChannel === "DELIVERY" ? deliveryPhone : undefined,
+          deliveryAddress: effectiveChannel === "DELIVERY" ? deliveryAddress : undefined,
           note,
           idempotencyKey: idempotencyKey.current,
           items: itemsPayload
@@ -209,11 +227,24 @@ export function CustomerMenu({
       });
       const payload = (await response.json()) as {
         ok: boolean;
-        data?: { publicToken: string; orderNumber: number };
+        data?: { publicToken: string; orderNumber: number; checkoutUrl?: string | null };
         error?: string;
       };
       if (!response.ok || !payload.ok || !payload.data) {
         throw new Error(payload.error ?? "تعذّر إرسال الطلب");
+      }
+      if (payload.data.checkoutUrl) {
+        setCartOpen(false);
+        setCart([]);
+        setNote("");
+        idempotencyKey.current = makeKey();
+        try {
+          window.localStorage.removeItem(STORAGE_KEY);
+        } catch {
+          /* noop */
+        }
+        window.location.href = payload.data.checkoutUrl;
+        return;
       }
       setSuccess({ token: payload.data.publicToken, number: payload.data.orderNumber });
       setCartOpen(false);
@@ -523,8 +554,17 @@ export function CustomerMenu({
         onClose={() => setCartOpen(false)}
         lines={cart}
         tables={tables}
+        channel={addToOrder ? "DINE_IN" : channel}
+        onChannelChange={setChannel}
+        isAddingToExisting={Boolean(addToOrder)}
         tableId={tableId}
         onTableChange={setTableId}
+        deliveryName={deliveryName}
+        onDeliveryNameChange={setDeliveryName}
+        deliveryPhone={deliveryPhone}
+        onDeliveryPhoneChange={setDeliveryPhone}
+        deliveryAddress={deliveryAddress}
+        onDeliveryAddressChange={setDeliveryAddress}
         note={note}
         onNoteChange={setNote}
         onQuantity={changeQuantity}

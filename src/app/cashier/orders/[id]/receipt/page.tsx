@@ -68,7 +68,26 @@ export default async function ReceiptPage({
           <span className="text-ink/55">رقم الطلب</span>
           <span className="text-left font-bold tabular-nums">#{num(order.orderNumber)}</span>
           <span className="text-ink/55">الطاولة</span>
-          <span className="text-left font-bold">{num(order.table.number)}</span>
+          {order.channel === "DELIVERY" ? (
+            <>
+              <span className="text-ink/55">القناة</span>
+              <span className="text-left font-bold">توصيل (دليفري)</span>
+              <span className="text-ink/55">المستلم</span>
+              <span className="text-left font-bold">{order.deliveryName ?? "—"}</span>
+              <span className="text-ink/55">الجوال</span>
+              <span className="text-left tabular-nums" dir="ltr">
+                {order.deliveryPhone ?? "—"}
+              </span>
+              <span className="text-ink/55">العنوان</span>
+              <span className="text-left">{order.deliveryAddress ?? "—"}</span>
+            </>
+          ) : (
+            <>
+                  <span className="text-left font-bold">
+                {order.table ? num(order.table.number) : "بدون طاولة"}
+              </span>
+            </>
+          )}
           <span className="text-ink/55">التاريخ</span>
           <span className="text-left">{formatDate(invoice.issuedAt ?? order.createdAt)}</span>
           <span className="text-ink/55">الوقت</span>

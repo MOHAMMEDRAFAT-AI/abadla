@@ -1,7 +1,7 @@
 import "server-only";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
-import { EDITABLE_ORDER_STATUSES, ORDER_STATUS } from "@/lib/constants";
+import { DELIVERY_STATUS, EDITABLE_ORDER_STATUSES, ORDER_CHANNEL, ORDER_STATUS, PAYMENT_STATUS } from "@/lib/constants";
 import { priceLines, type CreateOrderItemInput } from "@/modules/ordering/service";
 import type { SessionUser } from "@/lib/auth";
 import type { CashierOrderDetail, CashierOrderSummary } from "./types";
@@ -12,6 +12,10 @@ export async function getQueue(branchId: string, status?: string): Promise<Cashi
   const orders = await db.order.findMany({
     where: {
       branchId,
+      OR: [
+        { channel: ORDER_CHANNEL.DINE_IN },
+        { channel: ORDER_CHANNEL.DELIVERY, paymentStatus: PAYMENT_STATUS.PAID }
+      ],
       ...(status
         ? { status }
         : {
@@ -30,7 +34,14 @@ export async function getQueue(branchId: string, status?: string): Promise<Cashi
   return orders.map((order) => ({
     id: order.id,
     orderNumber: order.orderNumber,
-    tableNumber: order.table.number,
+    tableNumber: order.table?.number ?? null,
+    channel: order.channel,
+    paymentStatus: order.paymentStatus,
+    deliveryName: order.deliveryName,
+    deliveryPhone: order.deliveryPhone,
+    deliveryAddress: order.deliveryAddress,
+    deliveryStatus: order.deliveryStatus,
+    driverName: order.driverName,
     status: order.status,
     createdAt: order.createdAt.toISOString(),
     totalMinor: order.invoice?.totalMinor ?? 0,
@@ -51,6 +62,7 @@ export async function getCashierOrder(branchId: string, orderId: string): Promis
       invoice: {
         include: {
           confirmedBy: { select: { name: true } },
+          payments: { where: { status: "COMPLETED" }, orderBy: { createdAt: "desc" }, take: 1 },
           items: { include: { options: true }, orderBy: [{ sortOrder: "asc" }, { id: "asc" }] }
         }
       }
@@ -64,6 +76,9 @@ export async function getCashierOrder(branchId: string, orderId: string): Promis
       id: order.id,
       orderNumber: order.orderNumber,
       status: order.status,
+      channel: order.channel,
+      paymentStatus: order.paymentStatus,
+      paymentProvider: order.invoice?.payments?.[0]?.provider ?? null,
       note: order.note,
       createdAt: order.createdAt.toISOString(),
       confirmedAt: order.confirmedAt?.toISOString() ?? null,
@@ -71,8 +86,16 @@ export async function getCashierOrder(branchId: string, orderId: string): Promis
       paidAt: order.paidAt?.toISOString() ?? null,
       paidByName: order.paidBy?.name ?? null,
       pendingAdditionCount: order.pendingAdditionCount,
-      tableNumber: order.table.number,
-      tableLabel: order.table.label,
+      tableNumber: order.table?.number ?? null,
+      tableLabel: order.table?.label ?? null,
+      deliveryName: order.deliveryName,
+      deliveryPhone: order.deliveryPhone,
+      deliveryAddress: order.deliveryAddress,
+      deliveryStatus: order.deliveryStatus,
+      driverName: order.driverName,
+      deliveryStartedAt: order.deliveryStartedAt?.toISOString() ?? null,
+      deliveryOutAt: order.deliveryOutAt?.toISOString() ?? null,
+      deliveryCompletedAt: order.deliveryCompletedAt?.toISOString() ?? null,
       publicToken: order.publicToken
     },
     originalItems: order.items.map((item) => ({
@@ -572,19 +595,199 @@ export async function getReceipt(branchId: string, orderId: string) {
   return order;
 }
 
+/** طابور طلبات التوصيل المدفوعة مسبقاً */
+export async function getDeliveryQueue(branchId: string, deliveryStatus?: string): Promise<CashierOrderSummary[]> {
+  const orders = await db.order.findMany({
+    where: {
+      branchId,
+      channel: ORDER_CHANNEL.DELIVERY,
+      paymentStatus: PAYMENT_STATUS.PAID,
+      ...(deliveryStatus
+        ? { deliveryStatus }
+        : {
+            deliveryStatus: {
+              in: [
+                DELIVERY_STATUS.PENDING,
+                DELIVERY_STATUS.IN_PROGRESS,
+                DELIVERY_STATUS.OUT_FOR_DELIVERY,
+                DELIVERY_STATUS.COMPLETED
+              ]
+            }
+          })
+    },
+    orderBy: [{ createdAt: "desc" }],
+    take: 80,
+    include: {
+      table: true,
+      invoice: { select: { totalMinor: true, version: true, _count: { select: { items: true } } } }
+    }
+  });
+
+  return orders.map((order) => ({
+    id: order.id,
+    orderNumber: order.orderNumber,
+    tableNumber: order.table?.number ?? null,
+    channel: order.channel,
+    paymentStatus: order.paymentStatus,
+    deliveryName: order.deliveryName,
+    deliveryPhone: order.deliveryPhone,
+    deliveryAddress: order.deliveryAddress,
+    deliveryStatus: order.deliveryStatus,
+    driverName: order.driverName,
+    status: order.status,
+    createdAt: order.createdAt.toISOString(),
+    totalMinor: order.invoice?.totalMinor ?? 0,
+    itemsCount: order.invoice?._count.items ?? 0,
+    note: order.note,
+    version: order.invoice?.version ?? 1,
+    pendingAdditionCount: order.pendingAdditionCount
+  }));
+}
+
+export async function acceptDeliveryOrder(branchId: string, orderId: string, actor: SessionUser) {
+  return db.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: orderId, branchId, channel: ORDER_CHANNEL.DELIVERY }
+    });
+    if (!order) throw new AppError("طلب التوصيل غير موجود", 404, "NOT_FOUND");
+    if (order.paymentStatus !== PAYMENT_STATUS.PAID) {
+      throw new AppError("لم يُدفع هذا الطلب بعد", 409, "NOT_PAID");
+    }
+    if (order.deliveryStatus !== DELIVERY_STATUS.PENDING) {
+      throw new AppError("تم قبول هذا الطلب مسبقاً", 409, "ALREADY_ACCEPTED");
+    }
+    const now = new Date();
+    await tx.order.update({
+      where: { id: orderId },
+      data: {
+        deliveryStatus: DELIVERY_STATUS.IN_PROGRESS,
+        deliveryStartedAt: now,
+        status: ORDER_STATUS.CONFIRMED,
+        confirmedAt: order.confirmedAt ?? now
+      }
+    });
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actor.id,
+        entityType: "Order",
+        entityId: orderId,
+        action: "DELIVERY_ACCEPTED"
+      }
+    });
+    return { deliveryStatus: DELIVERY_STATUS.IN_PROGRESS };
+  });
+}
+
+export async function dispatchDeliveryOrder(
+  branchId: string,
+  orderId: string,
+  actor: SessionUser,
+  driverName: string
+) {
+  const cleanDriver = driverName.trim().slice(0, 80);
+  if (cleanDriver.length < 2) {
+    throw new AppError("اسم عامل الدليفري مطلوب", 422, "DRIVER_REQUIRED");
+  }
+  return db.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: orderId, branchId, channel: ORDER_CHANNEL.DELIVERY }
+    });
+    if (!order) throw new AppError("طلب التوصيل غير موجود", 404, "NOT_FOUND");
+    if (
+      order.deliveryStatus !== DELIVERY_STATUS.IN_PROGRESS &&
+      order.deliveryStatus !== DELIVERY_STATUS.PENDING
+    ) {
+      throw new AppError("لا يمكن تسليم هذا الطلب للدليفري في حالته الحالية", 409, "INVALID_STATE");
+    }
+    const now = new Date();
+    await tx.order.update({
+      where: { id: orderId },
+      data: {
+        deliveryStatus: DELIVERY_STATUS.OUT_FOR_DELIVERY,
+        driverName: cleanDriver,
+        deliveryOutAt: now,
+        deliveryStartedAt: order.deliveryStartedAt ?? now,
+        status: ORDER_STATUS.CONFIRMED,
+        confirmedAt: order.confirmedAt ?? now
+      }
+    });
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actor.id,
+        entityType: "Order",
+        entityId: orderId,
+        action: "DELIVERY_DISPATCHED",
+        afterJson: JSON.stringify({ driverName: cleanDriver })
+      }
+    });
+    return { deliveryStatus: DELIVERY_STATUS.OUT_FOR_DELIVERY, driverName: cleanDriver };
+  });
+}
+
+export async function completeDeliveryOrder(branchId: string, orderId: string, actor: SessionUser) {
+  return db.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: orderId, branchId, channel: ORDER_CHANNEL.DELIVERY }
+    });
+    if (!order) throw new AppError("طلب التوصيل غير موجود", 404, "NOT_FOUND");
+    if (order.deliveryStatus === DELIVERY_STATUS.COMPLETED) {
+      throw new AppError("تم تأكيد وصول هذا الطلب مسبقاً", 409, "ALREADY_COMPLETED");
+    }
+    const now = new Date();
+    await tx.order.update({
+      where: { id: orderId },
+      data: {
+        deliveryStatus: DELIVERY_STATUS.COMPLETED,
+        deliveryCompletedAt: now,
+        status: ORDER_STATUS.DELIVERED,
+        deliveredAt: now,
+        deliveredByUserId: actor.id
+      }
+    });
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actor.id,
+        entityType: "Order",
+        entityId: orderId,
+        action: "DELIVERY_COMPLETED"
+      }
+    });
+    return { deliveryStatus: DELIVERY_STATUS.COMPLETED };
+  });
+}
+
 export async function getDashboardStats(branchId: string) {
-  // بداية اليوم بتوقيت الرياض (UTC+3 ثابت)
-  const riyadhNow = new Date(Date.now() + 3 * 60 * 60 * 1000);
+  // بداية اليوم بتوقيت الرياض (UTC+3)
+  const now = new Date();
+  const riyadh = new Date(now.getTime() + 3 * 60 * 60 * 1000);
   const startOfDay = new Date(
     Date.UTC(
-      riyadhNow.getUTCFullYear(),
-      riyadhNow.getUTCMonth(),
-      riyadhNow.getUTCDate()
+      riyadh.getUTCFullYear(),
+      riyadh.getUTCMonth(),
+      riyadh.getUTCDate()
     ) - 3 * 60 * 60 * 1000
   );
 
-  const [pending, confirmed, deliveredToday, paidToday] = await Promise.all([
-    db.order.count({ where: { branchId, status: ORDER_STATUS.PENDING } }),
+  const [
+    pending,
+    confirmed,
+    deliveredToday,
+    paidToday,
+    deliveryNew,
+    deliveryInProgress,
+    deliveryOut,
+    deliveryCompletedToday
+  ] = await Promise.all([
+    db.order.count({
+      where: {
+        branchId,
+        status: ORDER_STATUS.PENDING,
+        OR: [
+          { channel: ORDER_CHANNEL.DINE_IN },
+          { channel: ORDER_CHANNEL.DELIVERY, paymentStatus: PAYMENT_STATUS.PAID }
+        ]
+      }
+    }),
     db.order.count({ where: { branchId, status: ORDER_STATUS.CONFIRMED } }),
     db.order.count({
       where: {
@@ -599,7 +802,48 @@ export async function getDashboardStats(branchId: string) {
         status: ORDER_STATUS.PAID,
         paidAt: { gte: startOfDay }
       }
+    }),
+    db.order.count({
+      where: {
+        branchId,
+        channel: ORDER_CHANNEL.DELIVERY,
+        paymentStatus: PAYMENT_STATUS.PAID,
+        deliveryStatus: DELIVERY_STATUS.PENDING
+      }
+    }),
+    db.order.count({
+      where: {
+        branchId,
+        channel: ORDER_CHANNEL.DELIVERY,
+        paymentStatus: PAYMENT_STATUS.PAID,
+        deliveryStatus: DELIVERY_STATUS.IN_PROGRESS
+      }
+    }),
+    db.order.count({
+      where: {
+        branchId,
+        channel: ORDER_CHANNEL.DELIVERY,
+        paymentStatus: PAYMENT_STATUS.PAID,
+        deliveryStatus: DELIVERY_STATUS.OUT_FOR_DELIVERY
+      }
+    }),
+    db.order.count({
+      where: {
+        branchId,
+        channel: ORDER_CHANNEL.DELIVERY,
+        deliveryStatus: DELIVERY_STATUS.COMPLETED,
+        deliveryCompletedAt: { gte: startOfDay }
+      }
     })
   ]);
-  return { pending, confirmed, deliveredToday, paidToday };
+  return {
+    pending,
+    confirmed,
+    deliveredToday,
+    paidToday,
+    deliveryNew,
+    deliveryInProgress,
+    deliveryOut,
+    deliveryCompletedToday
+  };
 }

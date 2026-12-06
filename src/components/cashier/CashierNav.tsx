@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import clsx from "clsx";
-import { BookOpen, LayoutList, LogOut, ShieldCheck } from "lucide-react";
+import { BookOpen, LayoutList, LogOut, ShieldCheck, Truck } from "lucide-react";
 import { Brand } from "@/components/ui";
 
 export function CashierNav({
@@ -20,6 +20,7 @@ export function CashierNav({
 
   const links = [
     { href: "/cashier", label: "الطلبات", icon: LayoutList, show: true },
+    { href: "/cashier/delivery", label: "التوصيل", icon: Truck, show: true },
     { href: "/cashier/menu", label: "قائمة الطعام", icon: BookOpen, show: canManageCatalog }
   ];
 

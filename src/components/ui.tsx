@@ -45,7 +45,15 @@ export function Brand({
   );
 }
 
-export function StatusPill({ status, className }: { status: string; className?: string }) {
+export function StatusPill({
+  status,
+  label,
+  className
+}: {
+  status: string;
+  label?: string;
+  className?: string;
+}) {
   const styles =
     status === "PENDING_CONFIRMATION"
       ? "bg-saffron/18 text-[#8a5a05] border-saffron/40"
@@ -75,7 +83,7 @@ export function StatusPill({ status, className }: { status: string; className?: 
                 : "bg-ink/40"
         )}
       />
-      {ORDER_STATUS_LABEL[status] ?? status}
+      {label ?? ORDER_STATUS_LABEL[status] ?? status}
     </span>
   );
 }
