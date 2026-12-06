@@ -77,6 +77,14 @@ export default async function ReceiptPage({
           </span>
           <span className="text-ink/55">الكاشير</span>
           <span className="text-left">{invoice.confirmedBy?.name ?? "—"}</span>
+          {invoice.paidAt ? (
+            <>
+              <span className="text-ink/55">الدفع</span>
+              <span className="text-left font-bold">
+                تم الدفع · {formatTime(invoice.paidAt)}
+              </span>
+            </>
+          ) : null}
         </section>
 
         <div className="my-3 border-t border-dashed border-ink/30" />
@@ -158,7 +166,8 @@ export default async function ReceiptPage({
             نراكم قريباً على الفحم
           </p>
           <p className="mt-2 text-[8px] text-ink/40">
-            فاتورة معتمدة · {formatDate(invoice.issuedAt ?? order.createdAt)}
+            {invoice.paidAt ? "فاتورة مدفوعة ومقفلة" : "فاتورة معتمدة"} ·{" "}
+            {formatDate(invoice.issuedAt ?? order.createdAt)}
           </p>
           <div className="mx-auto mt-2 flex w-fit items-end gap-[2px]" aria-hidden>
             {[3, 1, 2, 1, 4, 2, 1, 3, 2, 4, 1, 2, 3, 1, 2, 4, 1, 3, 2, 1, 4, 2, 3, 1].map(

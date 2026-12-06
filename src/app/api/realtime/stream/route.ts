@@ -9,18 +9,27 @@ export const runtime = "nodejs";
 type Snapshot = { key: string; data: Record<string, unknown> };
 
 async function cashierSnapshot(branchId: string): Promise<Snapshot> {
-  const [pending, confirmed, latest] = await Promise.all([
+  const [pending, confirmed, delivered, additions, latest] = await Promise.all([
     db.order.count({ where: { branchId, status: "PENDING_CONFIRMATION" } }),
     db.order.count({ where: { branchId, status: "CONFIRMED" } }),
+    db.order.count({ where: { branchId, status: "DELIVERED" } }),
     db.order.aggregate({
-      where: { branchId, status: { in: ["PENDING_CONFIRMATION", "CONFIRMED"] } },
+      where: { branchId, pendingAdditionCount: { gt: 0 } },
+      _sum: { pendingAdditionCount: true }
+    }),
+    db.order.aggregate({
+      where: {
+        branchId,
+        status: { in: ["PENDING_CONFIRMATION", "CONFIRMED", "DELIVERED"] }
+      },
       _max: { updatedAt: true }
     })
   ]);
   const max = latest._max.updatedAt?.toISOString() ?? "none";
+  const pendingAdditions = additions._sum.pendingAdditionCount ?? 0;
   return {
-    key: `${pending}|${confirmed}|${max}`,
-    data: { pending, confirmed, updatedAt: max }
+    key: `${pending}|${confirmed}|${delivered}|${pendingAdditions}|${max}`,
+    data: { pending, confirmed, delivered, pendingAdditions, updatedAt: max }
   };
 }
 

@@ -292,7 +292,8 @@ async function main() {
         totalMinor: total,
         note: sample.note,
         issuedAt: seq === 3 ? new Date(Date.now() - 8 * 60 * 1000) : null,
-        lockedAt: seq === 3 ? new Date(Date.now() - 8 * 60 * 1000) : null,
+        // الفاتورة تبقى مفتوحة بعد التأكيد ولا تُقفل إلا عند «تم الدفع».
+        lockedAt: null,
         confirmedByUserId: seq === 3 ? cashierUser?.id ?? null : null,
         items: {
           create: lines.map((line, index) => ({

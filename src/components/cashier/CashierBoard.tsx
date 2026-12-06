@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import {
+  Banknote,
   Bell,
   ChefHat,
   CheckCircle2,
@@ -17,9 +18,11 @@ import {
 import type { CashierOrderDetail, CashierOrderSummary } from "@/modules/billing/types";
 import type { CategoryView } from "@/modules/catalog/types";
 import { formatDate, money, num, timeAgo } from "@/lib/money";
+import { ORDER_STATUS_SHORT } from "@/lib/constants";
 import { OrderEditor } from "@/components/cashier/OrderEditor";
 
-type Filter = "active" | "pending" | "confirmed";
+type Filter = "active" | "pending" | "confirmed" | "delivered";
+type Stats = { pending: number; confirmed: number; deliveredToday: number; paidToday: number };
 
 export function CashierBoard({
   initialOrders,
@@ -27,7 +30,7 @@ export function CashierBoard({
   menu
 }: {
   initialOrders: CashierOrderSummary[];
-  initialStats: { pending: number; confirmed: number; deliveredToday: number };
+  initialStats: Stats;
   menu: CategoryView[];
 }) {
   const [orders, setOrders] = useState(initialOrders);
@@ -49,6 +52,9 @@ export function CashierBoard({
 
   const knownPending = useRef(
     new Set(initialOrders.filter((order) => order.status === "PENDING_CONFIRMATION").map((order) => order.id))
+  );
+  const knownAdditions = useRef(
+    new Map(initialOrders.map((order) => [order.id, order.pendingAdditionCount] as const))
   );
   const mounted = useRef(false);
   const audio = useRef<AudioContext | null>(null);
@@ -109,11 +115,30 @@ export function CashierBoard({
           );
           const newOnes = [...pendingNow].filter((id) => !knownPending.current.has(id));
           knownPending.current = pendingNow;
+
+          const previousAdditions = knownAdditions.current;
+          const additions = list.filter(
+            (order) =>
+              order.pendingAdditionCount > 0 &&
+              (previousAdditions.get(order.id) ?? 0) < order.pendingAdditionCount
+          );
+          knownAdditions.current = new Map(
+            list.map((order) => [order.id, order.pendingAdditionCount] as const)
+          );
+
           setOrders(list);
           if (mounted.current && newOnes.length > 0) {
             beep();
             notify(
               newOnes.length === 1 ? "وصل طلب جديد" : `وصل ${num(newOnes.length)} طلبات جديدة`
+            );
+          } else if (mounted.current && additions.length > 0) {
+            beep();
+            const first = additions[0];
+            notify(
+              additions.length === 1
+                ? `أضاف الزبون أصنافاً إلى الطلب #${num(first.orderNumber)}`
+                : `إضافات جديدة على ${num(additions.length)} طلبات`
             );
           }
         }
@@ -121,7 +146,7 @@ export function CashierBoard({
       if (statsResponse.ok) {
         const payload = (await statsResponse.json()) as {
           ok: boolean;
-          data?: { pending: number; confirmed: number; deliveredToday: number };
+          data?: Stats;
         };
         if (payload.ok && payload.data) setStats(payload.data);
       }
@@ -139,6 +164,8 @@ export function CashierBoard({
       source.addEventListener("update", () => {
         setConnected(true);
         void loadOrders();
+        // نحدّث الطلب المفتوح أيضاً حتى تظهر إضافات الزبون فوراً
+        setDetailTick((tick) => tick + 1);
       });
       source.onerror = () => setConnected(false);
     } catch {
@@ -210,6 +237,7 @@ export function CashierBoard({
     .filter((order) => {
       if (filter === "pending") return order.status === "PENDING_CONFIRMATION";
       if (filter === "confirmed") return order.status === "CONFIRMED";
+      if (filter === "delivered") return order.status === "DELIVERED";
       return true;
     })
     .filter((order) => {
@@ -253,7 +281,7 @@ export function CashierBoard({
         </div>
       </div>
 
-      <div className="mt-4 grid grid-cols-3 gap-2 sm:gap-3">
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
         <StatCard
           label="بانتظار التأكيد"
           value={stats.pending}
@@ -275,6 +303,14 @@ export function CashierBoard({
           value={stats.deliveredToday}
           icon={Truck}
           tone="ink"
+          active={filter === "delivered"}
+          onClick={() => setFilter(filter === "delivered" ? "active" : "delivered")}
+        />
+        <StatCard
+          label="مدفوع اليوم"
+          value={stats.paidToday}
+          icon={Banknote}
+          tone="sumac"
           active={false}
           onClick={() => setFilter("active")}
         />
@@ -294,7 +330,8 @@ export function CashierBoard({
                 [
                   ["active", "الكل"],
                   ["pending", "جديد"],
-                  ["confirmed", "مؤكد"]
+                  ["confirmed", "مؤكد"],
+                  ["delivered", "مُسلَّم"]
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -342,7 +379,13 @@ export function CashierBoard({
                   <span
                     className={clsx(
                       "absolute inset-y-2 right-0 w-1 rounded-full",
-                      order.status === "PENDING_CONFIRMATION" ? "bg-saffron" : "bg-parsley"
+                      order.status === "PENDING_CONFIRMATION"
+                        ? "bg-saffron"
+                        : order.status === "CONFIRMED"
+                          ? "bg-parsley"
+                          : order.status === "PAID"
+                            ? "bg-sumac"
+                            : "bg-ink/35"
                     )}
                   />
                   <div className="flex items-start justify-between gap-2 pr-2">
@@ -364,16 +407,29 @@ export function CashierBoard({
                         طاولة {num(order.tableNumber)} · {timeAgo(order.createdAt)}
                       </p>
                     </div>
-                    <span
-                      className={clsx(
-                        "rounded-full px-2 py-0.5 text-[9px] font-bold",
-                        order.status === "PENDING_CONFIRMATION"
-                          ? "bg-saffron/20 text-[#8a5a05]"
-                          : "bg-parsley/15 text-parsley"
-                      )}
-                    >
-                      {order.status === "PENDING_CONFIRMATION" ? "جديد" : "مؤكد"}
-                    </span>
+                    <div className="flex flex-col items-end gap-1">
+                      <span
+                        className={clsx(
+                          "rounded-full px-2 py-0.5 text-[9px] font-bold",
+                          order.status === "PENDING_CONFIRMATION"
+                            ? "bg-saffron/20 text-[#8a5a05]"
+                            : order.status === "CONFIRMED"
+                              ? "bg-parsley/15 text-parsley"
+                              : order.status === "PAID"
+                                ? "bg-sumac/15 text-sumac"
+                                : active
+                                  ? "bg-toum/15 text-toum"
+                                  : "bg-ink/10 text-ink/65"
+                        )}
+                      >
+                        {ORDER_STATUS_SHORT[order.status] ?? order.status}
+                      </span>
+                      {order.pendingAdditionCount > 0 ? (
+                        <span className="rounded-full bg-sumac px-2 py-0.5 text-[9px] font-bold text-toum">
+                          +{num(order.pendingAdditionCount)} إضافة
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                   <div className="mt-2 flex items-center justify-between pr-2">
                     <span
@@ -471,14 +527,15 @@ function StatCard({
   label: string;
   value: number;
   icon: typeof Clock3;
-  tone: "saffron" | "parsley" | "ink";
+  tone: "saffron" | "parsley" | "ink" | "sumac";
   active: boolean;
   onClick: () => void;
 }) {
   const tones = {
     saffron: "bg-saffron/15 text-[#8a5a05]",
     parsley: "bg-parsley/12 text-parsley",
-    ink: "bg-ink/8 text-ink/60"
+    ink: "bg-ink/8 text-ink/60",
+    sumac: "bg-sumac/12 text-sumac"
   } as const;
   return (
     <button

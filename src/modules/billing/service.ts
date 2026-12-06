@@ -1,7 +1,7 @@
 import "server-only";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
-import { ORDER_STATUS } from "@/lib/constants";
+import { EDITABLE_ORDER_STATUSES, ORDER_STATUS } from "@/lib/constants";
 import { priceLines, type CreateOrderItemInput } from "@/modules/ordering/service";
 import type { SessionUser } from "@/lib/auth";
 import type { CashierOrderDetail, CashierOrderSummary } from "./types";
@@ -12,7 +12,13 @@ export async function getQueue(branchId: string, status?: string): Promise<Cashi
   const orders = await db.order.findMany({
     where: {
       branchId,
-      ...(status ? { status } : { status: { in: [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED] } })
+      ...(status
+        ? { status }
+        : {
+            status: {
+              in: [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED, ORDER_STATUS.DELIVERED]
+            }
+          })
     },
     orderBy: [{ createdAt: "asc" }],
     include: {
@@ -30,7 +36,8 @@ export async function getQueue(branchId: string, status?: string): Promise<Cashi
     totalMinor: order.invoice?.totalMinor ?? 0,
     itemsCount: order.invoice?._count.items ?? 0,
     note: order.note,
-    version: order.invoice?.version ?? 1
+    version: order.invoice?.version ?? 1,
+    pendingAdditionCount: order.pendingAdditionCount
   }));
 }
 
@@ -39,6 +46,7 @@ export async function getCashierOrder(branchId: string, orderId: string): Promis
     where: { id: orderId, branchId },
     include: {
       table: true,
+      paidBy: { select: { name: true } },
       items: { include: { options: true } },
       invoice: {
         include: {
@@ -60,6 +68,9 @@ export async function getCashierOrder(branchId: string, orderId: string): Promis
       createdAt: order.createdAt.toISOString(),
       confirmedAt: order.confirmedAt?.toISOString() ?? null,
       deliveredAt: order.deliveredAt?.toISOString() ?? null,
+      paidAt: order.paidAt?.toISOString() ?? null,
+      paidByName: order.paidBy?.name ?? null,
+      pendingAdditionCount: order.pendingAdditionCount,
       tableNumber: order.table.number,
       tableLabel: order.table.label,
       publicToken: order.publicToken
@@ -90,6 +101,7 @@ export async function getCashierOrder(branchId: string, orderId: string): Promis
           version: order.invoice.version,
           lockedAt: order.invoice.lockedAt?.toISOString() ?? null,
           issuedAt: order.invoice.issuedAt?.toISOString() ?? null,
+          paidAt: order.invoice.paidAt?.toISOString() ?? null,
           confirmedByName: order.invoice.confirmedBy?.name ?? null,
           items: order.invoice.items.map((item) => ({
             id: item.id,
@@ -122,7 +134,7 @@ export async function updateInvoice(
   branchId: string,
   orderId: string,
   actor: SessionUser,
-  input: { items: CreateOrderItemInput[]; note?: string | null }
+  input: { items: (CreateOrderItemInput & { source?: string })[]; note?: string | null }
 ) {
   // نقرأ الطلب الأصلي لحفظ أسعار الزبون وقت الطلب (لقطات الأسعار)
   const originalOrder = await db.order.findFirst({
@@ -168,8 +180,8 @@ export async function updateInvoice(
       include: { invoice: true, items: { include: { options: true } } }
     });
     if (!current || !current.invoice) throw new AppError("الفاتورة غير موجودة", 404, "NOT_FOUND");
-    if (current.status !== ORDER_STATUS.PENDING || current.invoice.lockedAt) {
-      throw new AppError("لا يمكن تعديل فاتورة معتمدة", 409, "INVOICE_LOCKED");
+    if (!EDITABLE_ORDER_STATUSES.includes(current.status) || current.invoice.lockedAt) {
+      throw new AppError("الفاتورة مدفوعة ومقفلة ولا يمكن تعديلها", 409, "INVOICE_LOCKED");
     }
 
     // تحديد أي البنود أصلية من الزبون وأيها أضافها الكاشير
@@ -182,8 +194,14 @@ export async function updateInvoice(
       originalKeys.set(key, (originalKeys.get(key) ?? 0) + item.quantity);
     }
 
+    const validSources = new Set(["CUSTOMER", "CASHIER_ADDED", "CUSTOMER_ADDED"]);
     const sources: string[] = [];
-    for (const line of lines) {
+    for (const [index, line] of lines.entries()) {
+      const requested = input.items[index]?.source;
+      if (requested && validSources.has(requested)) {
+        sources.push(requested);
+        continue;
+      }
       const key = lineKey(line.menuItemId, line.options.map((o) => o.optionId));
       const remaining = originalKeys.get(key) ?? 0;
       if (remaining > 0) {
@@ -205,7 +223,15 @@ export async function updateInvoice(
       }
     });
     if (changed.count !== 1) {
-      throw new AppError("لا يمكن تعديل فاتورة معتمدة", 409, "INVOICE_LOCKED");
+      throw new AppError("الفاتورة مدفوعة ومقفلة ولا يمكن تعديلها", 409, "INVOICE_LOCKED");
+    }
+
+    // حفظ الفاتورة يعني أن الكاشير راجع أي إضافات معلّقة من الزبون
+    if (current.pendingAdditionCount > 0) {
+      await tx.order.update({
+        where: { id: orderId },
+        data: { pendingAdditionCount: 0, pendingAdditionAt: null }
+      });
     }
 
     await tx.invoiceItem.deleteMany({ where: { invoiceId: current.invoice.id } });
@@ -307,7 +333,6 @@ export async function confirmOrder(
         subtotalMinor: subtotal,
         totalMinor: total,
         issuedAt: now,
-        lockedAt: now,
         confirmedByUserId: actor.id
       }
     });
@@ -345,6 +370,9 @@ export async function deliverOrder(branchId: string, orderId: string, actor: Ses
       include: { invoice: true }
     });
     if (!order) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+    if (order.status === ORDER_STATUS.PAID) {
+      throw new AppError("الفاتورة مدفوعة ومقفلة", 409, "ALREADY_PAID");
+    }
     if (order.status === ORDER_STATUS.DELIVERED) {
       throw new AppError("تم تسليم هذا الطلب مسبقاً", 409, "ALREADY_DELIVERED");
     }
@@ -377,6 +405,146 @@ export async function deliverOrder(branchId: string, orderId: string, actor: Ses
     });
 
     return { deliveredAt: now.toISOString() };
+  });
+}
+
+/** تأكيد الإضافات التي أرسلها الزبون بعد اعتماد الطلب. */
+export async function confirmOrderAdditions(
+  branchId: string,
+  orderId: string,
+  actor: SessionUser
+) {
+  return db.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: orderId, branchId },
+      include: { invoice: true }
+    });
+    if (!order) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+    if (!order.invoice) throw new AppError("الفاتورة غير موجودة", 404, "NOT_FOUND");
+    if (order.status === ORDER_STATUS.PAID || order.invoice.lockedAt) {
+      throw new AppError("الفاتورة مدفوعة ومقفلة", 409, "INVOICE_LOCKED");
+    }
+
+    const confirmed = order.pendingAdditionCount;
+    if (confirmed === 0) return { confirmed: 0 };
+
+    await tx.order.update({
+      where: { id: orderId },
+      data: { pendingAdditionCount: 0, pendingAdditionAt: null }
+    });
+
+    await tx.invoiceEdit.create({
+      data: {
+        invoiceId: order.invoice.id,
+        actorUserId: actor.id,
+        action: "ADDITIONS_CONFIRMED",
+        payloadJson: JSON.stringify({ count: confirmed, confirmedBy: actor.name })
+      }
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actor.id,
+        entityType: "Order",
+        entityId: orderId,
+        action: "ORDER_ADDITIONS_CONFIRMED",
+        afterJson: JSON.stringify({ confirmed })
+      }
+    });
+
+    return { confirmed };
+  });
+}
+
+/** تحويل الفاتورة إلى «تم الدفع» وقفلها نهائياً. */
+export async function markOrderPaid(
+  branchId: string,
+  orderId: string,
+  actor: SessionUser,
+  method: "CASH" | "CARD" = "CASH"
+) {
+  return db.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: orderId, branchId },
+      include: { invoice: true }
+    });
+    if (!order) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+    if (!order.invoice) throw new AppError("الفاتورة غير موجودة", 404, "NOT_FOUND");
+    if (order.status === ORDER_STATUS.PAID || order.invoice.lockedAt) {
+      throw new AppError("تم دفع هذه الفاتورة مسبقاً", 409, "ALREADY_PAID");
+    }
+    if (order.status !== ORDER_STATUS.CONFIRMED && order.status !== ORDER_STATUS.DELIVERED) {
+      throw new AppError("لا يمكن الدفع قبل تأكيد الطلب", 409, "NOT_CONFIRMED");
+    }
+    if (order.pendingAdditionCount > 0) {
+      throw new AppError(
+        "يوجد إضافة من الزبون بانتظار التأكيد — أكّد الإضافة قبل الدفع",
+        409,
+        "ADDITION_PENDING"
+      );
+    }
+
+    const now = new Date();
+    const changed = await tx.order.updateMany({
+      where: { id: orderId, status: order.status },
+      data: {
+        status: ORDER_STATUS.PAID,
+        paidAt: now,
+        paidByUserId: actor.id
+      }
+    });
+    if (changed.count !== 1) {
+      throw new AppError("تم دفع هذه الفاتورة مسبقاً", 409, "ALREADY_PAID");
+    }
+
+    await tx.invoice.update({
+      where: { id: order.invoice.id },
+      data: {
+        status: "ISSUED",
+        issuedAt: order.invoice.issuedAt ?? now,
+        confirmedByUserId: order.invoice.confirmedByUserId ?? actor.id,
+        lockedAt: now,
+        paidAt: now
+      }
+    });
+
+    await tx.payment.create({
+      data: {
+        invoiceId: order.invoice.id,
+        method,
+        amountMinor: order.invoice.totalMinor,
+        status: "COMPLETED"
+      }
+    });
+
+    await tx.invoiceEdit.create({
+      data: {
+        invoiceId: order.invoice.id,
+        actorUserId: actor.id,
+        action: "PAID",
+        payloadJson: JSON.stringify({
+          totalMinor: order.invoice.totalMinor,
+          method,
+          paidBy: actor.name
+        })
+      }
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actor.id,
+        entityType: "Order",
+        entityId: orderId,
+        action: "ORDER_PAID",
+        beforeJson: JSON.stringify({ status: order.status }),
+        afterJson: JSON.stringify({
+          status: ORDER_STATUS.PAID,
+          totalMinor: order.invoice.totalMinor
+        })
+      }
+    });
+
+    return { paidAt: now.toISOString(), totalMinor: order.invoice.totalMinor };
   });
 }
 
@@ -415,16 +583,23 @@ export async function getDashboardStats(branchId: string) {
     ) - 3 * 60 * 60 * 1000
   );
 
-  const [pending, confirmed, deliveredToday] = await Promise.all([
+  const [pending, confirmed, deliveredToday, paidToday] = await Promise.all([
     db.order.count({ where: { branchId, status: ORDER_STATUS.PENDING } }),
     db.order.count({ where: { branchId, status: ORDER_STATUS.CONFIRMED } }),
     db.order.count({
       where: {
         branchId,
-        status: ORDER_STATUS.DELIVERED,
+        status: { in: [ORDER_STATUS.DELIVERED, ORDER_STATUS.PAID] },
         deliveredAt: { gte: startOfDay }
+      }
+    }),
+    db.order.count({
+      where: {
+        branchId,
+        status: ORDER_STATUS.PAID,
+        paidAt: { gte: startOfDay }
       }
     })
   ]);
-  return { pending, confirmed, deliveredToday };
+  return { pending, confirmed, deliveredToday, paidToday };
 }

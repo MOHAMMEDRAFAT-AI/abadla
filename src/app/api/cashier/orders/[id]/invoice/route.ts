@@ -14,7 +14,8 @@ const schema = z.object({
         menuItemId: z.string().min(1),
         quantity: z.number().int().min(1).max(50),
         optionIds: z.array(z.string()).max(20).default([]),
-        note: z.string().max(200).optional()
+        note: z.string().max(200).optional(),
+        source: z.enum(["CUSTOMER", "CUSTOMER_ADDED", "CASHIER_ADDED"]).optional()
       })
     )
     .min(1, "لا يمكن حفظ فاتورة فارغة")

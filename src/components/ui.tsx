@@ -51,7 +51,9 @@ export function StatusPill({ status, className }: { status: string; className?: 
       ? "bg-saffron/18 text-[#8a5a05] border-saffron/40"
       : status === "CONFIRMED"
         ? "bg-parsley/12 text-parsley border-parsley/30"
-        : "bg-ink/8 text-ink/60 border-ink/15";
+        : status === "PAID"
+          ? "bg-sumac/10 text-sumac border-sumac/30"
+          : "bg-ink/8 text-ink/60 border-ink/15";
 
   return (
     <span
@@ -68,7 +70,9 @@ export function StatusPill({ status, className }: { status: string; className?: 
             ? "bg-saffron"
             : status === "CONFIRMED"
               ? "bg-parsley"
-              : "bg-ink/40"
+              : status === "PAID"
+                ? "bg-sumac"
+                : "bg-ink/40"
         )}
       />
       {ORDER_STATUS_LABEL[status] ?? status}

@@ -10,7 +10,7 @@ export async function GET(request: Request) {
     const user = await requirePermission(PERMISSIONS.ORDER_READ);
     const url = new URL(request.url);
     const status = url.searchParams.get("status") ?? undefined;
-    const allowed = ["PENDING_CONFIRMATION", "CONFIRMED", "DELIVERED"];
+    const allowed = ["PENDING_CONFIRMATION", "CONFIRMED", "DELIVERED", "PAID"];
     const orders = await getQueue(user.branchId, status && allowed.includes(status) ? status : undefined);
     return ok(orders);
   } catch (error) {

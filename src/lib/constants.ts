@@ -15,7 +15,8 @@ export const MENU_IMAGE_OPTIONS = [
 export const ORDER_STATUS = {
   PENDING: "PENDING_CONFIRMATION",
   CONFIRMED: "CONFIRMED",
-  DELIVERED: "DELIVERED"
+  DELIVERED: "DELIVERED",
+  PAID: "PAID"
 } as const;
 
 export type OrderStatus = (typeof ORDER_STATUS)[keyof typeof ORDER_STATUS];
@@ -23,14 +24,29 @@ export type OrderStatus = (typeof ORDER_STATUS)[keyof typeof ORDER_STATUS];
 export const ORDER_STATUS_LABEL: Record<string, string> = {
   PENDING_CONFIRMATION: "بانتظار التأكيد",
   CONFIRMED: "تم التأكيد",
-  DELIVERED: "تم التسليم"
+  DELIVERED: "تم التسليم",
+  PAID: "تم الدفع"
 };
 
 export const ORDER_STATUS_SHORT: Record<string, string> = {
   PENDING_CONFIRMATION: "جديد",
   CONFIRMED: "مؤكد",
-  DELIVERED: "مُسلَّم"
+  DELIVERED: "مُسلَّم",
+  PAID: "مدفوع"
 };
+
+/** الحالات التي تبقى فيها الفاتورة مفتوحة للتعديل والإضافة. */
+export const EDITABLE_ORDER_STATUSES: string[] = [
+  ORDER_STATUS.PENDING,
+  ORDER_STATUS.CONFIRMED,
+  ORDER_STATUS.DELIVERED
+];
+
+/** الحالات التي يستطيع الزبون إضافة أصناف جديدة إليها. */
+export const CUSTOMER_ADDITION_STATUSES: string[] = [
+  ORDER_STATUS.CONFIRMED,
+  ORDER_STATUS.DELIVERED
+];
 
 export const INVOICE_STATUS = {
   DRAFT: "DRAFT",

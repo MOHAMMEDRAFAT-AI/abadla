@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { Check, ChefHat, Clock3, Flame, ReceiptText, Utensils, ArrowRight } from "lucide-react";
+import { Banknote, Bell, Check, ChefHat, Clock3, Flame, Plus, ReceiptText, Utensils, ArrowRight } from "lucide-react";
 import type { PublicOrderView } from "@/modules/ordering/types";
 import { formatTime, moneyWithCurrency, num, timeAgo } from "@/lib/money";
 import { Brand, StatusPill } from "@/components/ui";
@@ -10,10 +10,12 @@ import { Brand, StatusPill } from "@/components/ui";
 const STEPS = [
   { key: "PENDING_CONFIRMATION", title: "أُرسل الطلب", hint: "بانتظار مراجعة الكاشير" },
   { key: "CONFIRMED", title: "تم التأكيد", hint: "فاتورتك معتمدة وجاهزة" },
-  { key: "DELIVERED", title: "تم التسليم", hint: "بالهناء والشفاء" }
+  { key: "DELIVERED", title: "تم التسليم", hint: "بالهناء والشفاء" },
+  { key: "PAID", title: "تم الدفع", hint: "شكراً لزيارتكم" }
 ];
 
 function stepIndex(status: string) {
+  if (status === "PAID") return 3;
   if (status === "DELIVERED") return 2;
   if (status === "CONFIRMED") return 1;
   return 0;
@@ -130,18 +132,24 @@ export function OrderTracker({
                   ? "طلبك وصل، وننتظر تأكيد الكاشير"
                   : order.status === "CONFIRMED"
                     ? "تم اعتماد طلبك — جارٍ تجهيزه"
-                    : "تم تسليم طلبك، بالهناء والشفاء"}
+                    : order.status === "PAID"
+                      ? "تم الدفع، شكراً لزيارتكم"
+                      : "تم تسليم طلبك، بالهناء والشفاء"}
               </h1>
               <p className="mt-1 text-xs text-ink/45">
                 {order.status === "PENDING_CONFIRMATION"
                   ? "يمكنك تعديل الطلب مع الكاشير قبل التأكيد."
                   : order.status === "CONFIRMED"
-                    ? "الفاتورة مثبتة، ويمكنك طلب إعادة الطباعة من الكاشير."
-                    : `سُلّم ${timeAgo(order.deliveredAt ?? order.createdAt)}`}
+                    ? "يمكنك إضافة أصناف جديدة إلى طلبك قبل الدفع."
+                    : order.status === "PAID"
+                      ? `دُفع ${timeAgo(order.paidAt ?? order.createdAt)}`
+                      : `سُلّم ${timeAgo(order.deliveredAt ?? order.createdAt)}`}
               </p>
             </div>
             <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-saffron/15 text-saffron">
-              {order.status === "DELIVERED" ? (
+              {order.status === "PAID" ? (
+                <Banknote className="h-5 w-5" />
+              ) : order.status === "DELIVERED" ? (
                 <Check className="h-5 w-5" strokeWidth={3} />
               ) : order.status === "CONFIRMED" ? (
                 <ChefHat className="h-5 w-5" />
@@ -201,7 +209,9 @@ export function OrderTracker({
                           ? formatTime(order.confirmedAt)
                           : index === 2 && order.deliveredAt
                             ? formatTime(order.deliveredAt)
-                            : "—"}
+                            : index === 3 && order.paidAt
+                              ? formatTime(order.paidAt)
+                              : "—"}
                     </span>
                   </div>
                 </li>
@@ -209,6 +219,13 @@ export function OrderTracker({
             })}
           </ol>
         </section>
+
+        {order.additionsPending ? (
+          <div className="mt-4 flex items-center gap-2 rounded-2xl border border-saffron/40 bg-saffron/15 px-4 py-3 text-xs font-semibold text-[#8a5a05]">
+            <Bell className="h-4 w-4 shrink-0" />
+            تم إرسال إضافاتك الجديدة وهي بانتظار تأكيد الكاشير.
+          </div>
+        ) : null}
 
         <section className="mt-4 overflow-hidden rounded-[1.6rem] border border-ink/10 bg-white">
           <div className="flex items-center justify-between border-b border-dashed border-ink/12 px-5 py-3">
@@ -258,8 +275,13 @@ export function OrderTracker({
         </section>
 
         <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+          {order.canAddItems ? (
+            <a href={`/?add=${encodeURIComponent(token)}`} className="btn-saffron flex-1">
+              <Plus className="h-4 w-4" /> إضافة أصناف للطلب
+            </a>
+          ) : null}
           <a href="/" className="btn-ink flex-1">
-            <ArrowRight className="h-4 w-4" /> طلب المزيد
+            <ArrowRight className="h-4 w-4" /> طلب جديد
           </a>
           <a href="/#menu" className="btn-ghost flex-1">
             تصفح القائمة

@@ -17,17 +17,21 @@ function makeKey() {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+type AddToOrderTarget = { token: string; orderNumber: number; tableId: string } | null;
+
 export function CustomerMenu({
   categories,
   tables,
-  branch
+  branch,
+  addToOrder = null
 }: {
   categories: CategoryView[];
   tables: TableView[];
   branch: { name: string; address: string | null; phone: string | null };
+  addToOrder?: AddToOrderTarget;
 }) {
   const [cart, setCart] = useState<CartLine[]>([]);
-  const [tableId, setTableId] = useState("");
+  const [tableId, setTableId] = useState(addToOrder?.tableId ?? "");
   const [note, setNote] = useState("");
   const [activeCategory, setActiveCategory] = useState(categories[0]?.id ?? "");
   const [configItem, setConfigItem] = useState<MenuItemView | null>(null);
@@ -46,7 +50,7 @@ export function CustomerMenu({
       if (raw) {
         const saved = JSON.parse(raw) as { cart?: CartLine[]; tableId?: string; note?: string };
         if (Array.isArray(saved.cart)) setCart(saved.cart);
-        if (saved.tableId && tables.some((table) => table.id === saved.tableId)) {
+        if (!addToOrder && saved.tableId && tables.some((table) => table.id === saved.tableId)) {
           setTableId(saved.tableId);
         }
         if (typeof saved.note === "string") setNote(saved.note);
@@ -55,7 +59,7 @@ export function CustomerMenu({
       /* تجاهل بيانات محلية تالفة */
     }
     setHydrated(true);
-  }, [tables]);
+  }, [tables, addToOrder]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -161,6 +165,38 @@ export function CustomerMenu({
     setSubmitting(true);
     setError(null);
     try {
+      const itemsPayload = cart.map((line) => ({
+        menuItemId: line.menuItemId,
+        quantity: line.quantity,
+        optionIds: line.options.map((option) => option.id),
+        note: line.note || undefined
+      }));
+
+      if (addToOrder) {
+        const response = await fetch(
+          `/api/orders/${encodeURIComponent(addToOrder.token)}/add`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ items: itemsPayload })
+          }
+        );
+        const payload = (await response.json()) as { ok: boolean; error?: string };
+        if (!response.ok || !payload.ok) {
+          throw new Error(payload.error ?? "تعذّر إضافة الأصناف إلى الطلب");
+        }
+        setCartOpen(false);
+        setCart([]);
+        setNote("");
+        try {
+          window.localStorage.removeItem(STORAGE_KEY);
+        } catch {
+          /* noop */
+        }
+        window.location.href = `/order/${encodeURIComponent(addToOrder.token)}`;
+        return;
+      }
+
       const response = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -168,12 +204,7 @@ export function CustomerMenu({
           tableId,
           note,
           idempotencyKey: idempotencyKey.current,
-          items: cart.map((line) => ({
-            menuItemId: line.menuItemId,
-            quantity: line.quantity,
-            optionIds: line.options.map((option) => option.id),
-            note: line.note || undefined
-          }))
+          items: itemsPayload
         })
       });
       const payload = (await response.json()) as {
@@ -204,6 +235,22 @@ export function CustomerMenu({
 
   return (
     <div className="min-h-dvh pb-28">
+      {addToOrder ? (
+        <div className="sticky top-0 z-50 border-b border-saffron/30 bg-ink px-4 py-2.5 text-toum">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 text-xs">
+            <span>
+              تضيف أصنافاً إلى الطلب{" "}
+              <strong className="text-saffron">#{num(addToOrder.orderNumber)}</strong>
+            </span>
+            <a
+              href={`/order/${encodeURIComponent(addToOrder.token)}`}
+              className="rounded-lg border border-toum/20 px-2.5 py-1 text-[11px] font-semibold text-toum/80 transition hover:bg-toum/10"
+            >
+              العودة للطلب
+            </a>
+          </div>
+        </div>
+      ) : null}
       <header className="relative overflow-hidden bg-ink text-toum">
         <div className="grill-lines absolute inset-0 opacity-50" aria-hidden />
         <div className="absolute -left-24 top-16 h-72 w-72 rounded-full bg-saffron/10 blur-3xl" aria-hidden />

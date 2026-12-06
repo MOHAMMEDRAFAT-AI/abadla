@@ -4,9 +4,12 @@ import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import {
   AlertTriangle,
+  Banknote,
+  Bell,
   CheckCircle2,
   ChevronDown,
   Clock3,
+  CreditCard,
   FileText,
   Lock,
   Pencil,
@@ -34,7 +37,12 @@ function toEditable(detail: CashierOrderDetail): EditableLine[] {
       unitPriceMinor: item.unitPriceMinor,
       quantity: item.quantity,
       note: item.note ?? "",
-      source: item.source === "CASHIER_ADDED" ? "CASHIER_ADDED" : "CUSTOMER",
+      source:
+        item.source === "CASHIER_ADDED"
+          ? "CASHIER_ADDED"
+          : item.source === "CUSTOMER_ADDED"
+            ? "CUSTOMER_ADDED"
+            : "CUSTOMER",
       options: item.options.map((option) => ({
         id: option.id,
         optionId: option.optionId,
@@ -74,16 +82,19 @@ export function OrderEditor({
     signature(toEditable(detail), detail.invoice?.note ?? detail.order.note ?? "")
   );
   const [saving, setSaving] = useState(false);
-  const [busy, setBusy] = useState<"confirm" | "deliver" | null>(null);
-  const [dialog, setDialog] = useState<"confirm" | "deliver" | null>(null);
+  const [busy, setBusy] = useState<"confirm" | "deliver" | "pay" | "additions" | null>(null);
+  const [dialog, setDialog] = useState<"confirm" | "deliver" | "pay" | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<"CASH" | "CARD">("CASH");
   const [editingNote, setEditingNote] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const locked = detail.invoice?.lockedAt != null || detail.order.status !== "PENDING_CONFIRMATION";
-  const delivered = detail.order.status === "DELIVERED";
+  const locked = detail.invoice?.lockedAt != null || detail.order.status === "PAID";
+  const isPending = detail.order.status === "PENDING_CONFIRMATION";
+  const isPaid = detail.order.status === "PAID";
+  const hasPendingAdditions = detail.order.pendingAdditionCount > 0;
 
   useEffect(() => {
     const nextLines = toEditable(detail);
@@ -93,7 +104,7 @@ export function OrderEditor({
     setBaseline(signature(nextLines, nextNote));
     setEditingNote(null);
     setError(null);
-  }, [detail.order.id, detail.order.status, detail.invoice?.version]);
+  }, [detail.order.id, detail.order.status, detail.order.pendingAdditionCount, detail.invoice?.version]);
 
   const currentSignature = signature(lines, note);
   const dirty = !locked && currentSignature !== baseline;
@@ -103,7 +114,7 @@ export function OrderEditor({
   );
   const edited =
     (detail.invoice?.version ?? 1) > 1 ||
-    lines.some((line) => line.source === "CASHIER_ADDED") ||
+    lines.some((line) => line.source === "CASHIER_ADDED" || line.source === "CUSTOMER_ADDED") ||
     detail.order.note !== (detail.invoice?.note ?? null);
 
   function updateQuantity(key: string, quantity: number) {
@@ -161,7 +172,8 @@ export function OrderEditor({
             optionIds: line.options
               .map((option) => option.optionId)
               .filter((id): id is string => !!id),
-            note: line.note || undefined
+            note: line.note || undefined,
+            source: line.source
           }))
         })
       });
@@ -228,6 +240,56 @@ export function OrderEditor({
     }
   }
 
+  async function confirmAdditionsAction() {
+    if (busy) return;
+    setBusy("additions");
+    setError(null);
+    try {
+      const response = await fetch(`/api/cashier/orders/${detail.order.id}/additions`, {
+        method: "POST"
+      });
+      const payload = (await response.json()) as { ok: boolean; error?: string };
+      if (!response.ok || !payload.ok) throw new Error(payload.error ?? "تعذّر تأكيد الإضافات");
+      await onRefresh();
+      notify("تم تأكيد إضافات الزبون");
+    } catch (additionsError) {
+      const message =
+        additionsError instanceof Error ? additionsError.message : "تعذّر تأكيد الإضافات";
+      setError(message);
+      notify(message, "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function payOrder() {
+    if (busy) return;
+    setBusy("pay");
+    setError(null);
+    try {
+      if (dirty) {
+        const saved = await persist();
+        if (!saved) return;
+      }
+      const response = await fetch(`/api/cashier/orders/${detail.order.id}/pay`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method: paymentMethod })
+      });
+      const payload = (await response.json()) as { ok: boolean; error?: string };
+      if (!response.ok || !payload.ok) throw new Error(payload.error ?? "تعذّر تسجيل الدفع");
+      setDialog(null);
+      await onRefresh();
+      notify("تم تسجيل الدفع وقفل الفاتورة نهائياً");
+    } catch (payError) {
+      const message = payError instanceof Error ? payError.message : "تعذّر تسجيل الدفع";
+      setError(message);
+      notify(message, "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   function printReceipt() {
     window.open(`/cashier/orders/${detail.order.id}/receipt`, "_blank", "noopener");
   }
@@ -259,6 +321,11 @@ export function OrderEditor({
               {detail.order.deliveredAt ? (
                 <span className="inline-flex items-center gap-1">
                   <Truck className="h-3 w-3" /> سُلّم {formatTime(detail.order.deliveredAt)}
+                </span>
+              ) : null}
+              {detail.order.paidAt ? (
+                <span className="inline-flex items-center gap-1 text-sumac">
+                  <Banknote className="h-3 w-3" /> دُفع {formatTime(detail.order.paidAt)}
                 </span>
               ) : null}
             </p>
@@ -295,13 +362,30 @@ export function OrderEditor({
           </div>
         ) : null}
 
+        {hasPendingAdditions ? (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sumac/30 bg-sumac/10 px-3 py-2.5 text-xs text-sumac">
+            <span className="inline-flex items-center gap-2 font-bold">
+              <Bell className="h-4 w-4" />
+              أضاف الزبون {num(detail.order.pendingAdditionCount)} أصناف جديدة بانتظار تأكيدك
+            </span>
+            <button
+              type="button"
+              onClick={confirmAdditionsAction}
+              disabled={busy !== null}
+              className="btn-ink btn-sm"
+            >
+              {busy === "additions" ? "جارٍ التأكيد…" : "تأكيد الإضافات"}
+            </button>
+          </div>
+        ) : null}
+
         {locked ? (
-          <div className="mb-3 flex items-center gap-2 rounded-xl bg-parsley/8 px-3 py-2 text-[11px] text-parsley">
+          <div className="mb-3 flex items-center gap-2 rounded-xl bg-sumac/10 px-3 py-2 text-[11px] text-sumac">
             <Lock className="h-3.5 w-3.5" />
-            الفاتورة معتمدة ولا يمكن تعديل بنودها.
-            {detail.invoice?.confirmedByName ? (
+            تم دفع هذه الفاتورة وقفلها نهائياً.
+            {detail.order.paidByName ? (
               <span className="inline-flex items-center gap-1 text-ink/45">
-                <UserRound className="h-3 w-3" /> {detail.invoice.confirmedByName}
+                <UserRound className="h-3 w-3" /> {detail.order.paidByName}
               </span>
             ) : null}
           </div>
@@ -339,6 +423,10 @@ export function OrderEditor({
                       {line.source === "CASHIER_ADDED" ? (
                         <span className="mr-2 rounded-full bg-sumac/10 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-sumac">
                           أضافه الكاشير
+                        </span>
+                      ) : line.source === "CUSTOMER_ADDED" ? (
+                        <span className="mr-2 rounded-full bg-saffron/20 px-1.5 py-0.5 align-middle text-[9px] font-semibold text-[#8a5a05]">
+                          إضافة من الزبون
                         </span>
                       ) : null}
                     </p>
@@ -513,31 +601,32 @@ export function OrderEditor({
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {!locked ? (
-              <>
-                <button
-                  type="button"
-                  onClick={persist}
-                  disabled={!dirty || saving || busy !== null}
-                  className="btn-ghost btn-sm"
-                >
-                  {saving ? "جارٍ الحفظ…" : "حفظ التعديلات"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDialog("confirm")}
-                  disabled={saving || busy !== null || lines.length === 0}
-                  className="btn-saffron btn-sm"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" /> تأكيد الطلب
-                </button>
-              </>
-            ) : delivered ? (
+              <button
+                type="button"
+                onClick={persist}
+                disabled={!dirty || saving || busy !== null}
+                className="btn-ghost btn-sm"
+              >
+                {saving ? "جارٍ الحفظ…" : "حفظ التعديلات"}
+              </button>
+            ) : null}
+
+            {isPending ? (
+              <button
+                type="button"
+                onClick={() => setDialog("confirm")}
+                disabled={saving || busy !== null || lines.length === 0}
+                className="btn-saffron btn-sm"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" /> تأكيد الطلب
+              </button>
+            ) : isPaid ? (
               <>
                 <button type="button" onClick={printReceipt} className="btn-ghost btn-sm">
                   <Printer className="h-3.5 w-3.5" /> إعادة طباعة
                 </button>
-                <span className="chip border-parsley/30 bg-parsley/10 text-parsley">
-                  <CheckCircle2 className="h-3 w-3" /> تم التسليم
+                <span className="chip border-sumac/30 bg-sumac/10 text-sumac">
+                  <Banknote className="h-3 w-3" /> تم الدفع
                 </span>
               </>
             ) : (
@@ -545,13 +634,24 @@ export function OrderEditor({
                 <button type="button" onClick={printReceipt} className="btn-ghost btn-sm">
                   <Printer className="h-3.5 w-3.5" /> طباعة الفاتورة
                 </button>
+                {detail.order.status === "CONFIRMED" ? (
+                  <button
+                    type="button"
+                    onClick={() => setDialog("deliver")}
+                    disabled={busy !== null}
+                    className="btn-ghost btn-sm"
+                  >
+                    <Truck className="h-3.5 w-3.5" /> تسليم الطلب
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => setDialog("deliver")}
-                  disabled={busy !== null}
+                  onClick={() => setDialog("pay")}
+                  disabled={saving || busy !== null || hasPendingAdditions}
+                  title={hasPendingAdditions ? "أكّد إضافات الزبون قبل الدفع" : undefined}
                   className="btn-saffron btn-sm"
                 >
-                  <Truck className="h-3.5 w-3.5" /> تسليم الطلب
+                  <Banknote className="h-3.5 w-3.5" /> تم الدفع
                 </button>
               </>
             )}
@@ -596,8 +696,7 @@ export function OrderEditor({
           </div>
           <div className="flex items-start gap-2 rounded-xl bg-saffron/10 px-3 py-2.5 text-[11px] leading-relaxed text-ink/65">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-saffron" />
-            بعد التأكيد تُقفل الفاتورة وتمنع أي تعديل، ويُسجَّل اسمك ووقت الاعتماد. يمكنك إعادة
-            الطباعة لاحقاً دون تغيير البيانات.
+            بعد التأكيد تُعتمد الفاتورة وتُجهَّز للطباعة، وتبقى مفتوحة لإضافة أصناف منك أو من الزبون حتى يتم الدفع.
           </div>
           {dirty ? (
             <p className="text-[11px] text-ink/45">
@@ -631,6 +730,70 @@ export function OrderEditor({
         <div className="px-5 py-5 text-sm text-ink/60">
           هل تم تسليم الطلب للزبون؟ سيتم تسجيل وقت التسليم واسمك، وتغيير حالة الطلب إلى
           «تم التسليم».
+        </div>
+      </Sheet>
+
+      <Sheet
+        open={dialog === "pay"}
+        onClose={() => setDialog(null)}
+        title="تسجيل الدفع وقفل الفاتورة"
+        subtitle={`طلب رقم ${num(detail.order.orderNumber)} · طاولة ${num(detail.order.tableNumber)}`}
+        footer={
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setDialog(null)} className="btn-ghost flex-1">
+              رجوع
+            </button>
+            <button
+              type="button"
+              onClick={payOrder}
+              disabled={busy !== null}
+              className="btn-saffron flex-1"
+            >
+              {busy === "pay" ? "جارٍ التسجيل…" : "تأكيد الدفع"}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4 px-5 py-5">
+          <div className="flex items-center justify-between rounded-2xl bg-ink px-4 py-3 text-toum">
+            <span className="text-xs text-toum/55">المبلغ المطلوب</span>
+            <span className="font-display text-2xl text-saffron tabular-nums">
+              {moneyWithCurrency(subtotal)}
+            </span>
+          </div>
+          <div>
+            <p className="mb-2 text-xs font-bold">طريقة الدفع</p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPaymentMethod("CASH")}
+                className={clsx(
+                  "flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition",
+                  paymentMethod === "CASH"
+                    ? "border-ink bg-ink text-toum"
+                    : "border-ink/15 bg-white text-ink/60 hover:border-ink/30"
+                )}
+              >
+                <Banknote className="h-4 w-4" /> نقداً
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaymentMethod("CARD")}
+                className={clsx(
+                  "flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition",
+                  paymentMethod === "CARD"
+                    ? "border-ink bg-ink text-toum"
+                    : "border-ink/15 bg-white text-ink/60 hover:border-ink/30"
+                )}
+              >
+                <CreditCard className="h-4 w-4" /> بطاقة
+              </button>
+            </div>
+          </div>
+          <div className="flex items-start gap-2 rounded-xl bg-sumac/10 px-3 py-2.5 text-[11px] leading-relaxed text-sumac">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            بعد تسجيل الدفع تُقفل الفاتورة نهائياً ولا يمكن تعديلها أو إضافة أصناف إليها.
+          </div>
         </div>
       </Sheet>
     </div>

@@ -8,6 +8,7 @@ export type CashierOrderSummary = {
   itemsCount: number;
   note: string | null;
   version: number;
+  pendingAdditionCount: number;
 };
 
 export type CashierOrderDetail = {
@@ -19,6 +20,9 @@ export type CashierOrderDetail = {
     createdAt: string;
     confirmedAt: string | null;
     deliveredAt: string | null;
+    paidAt: string | null;
+    paidByName: string | null;
+    pendingAdditionCount: number;
     tableNumber: number;
     tableLabel: string | null;
     publicToken: string;
@@ -42,6 +46,7 @@ export type CashierOrderDetail = {
     version: number;
     lockedAt: string | null;
     issuedAt: string | null;
+    paidAt: string | null;
     confirmedByName: string | null;
     items: {
       id: string;
@@ -66,5 +71,5 @@ export type EditableLine = {
   quantity: number;
   note: string;
   options: { id: string; optionId: string | null; name: string; groupName: string; priceDeltaMinor: number }[];
-  source: "CUSTOMER" | "CASHIER_ADDED";
+  source: "CUSTOMER" | "CUSTOMER_ADDED" | "CASHIER_ADDED";
 };

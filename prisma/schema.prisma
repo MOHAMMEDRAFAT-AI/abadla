@@ -51,6 +51,7 @@ model User {
   sessions         Session[]
   confirmedInvoices Invoice[]    @relation("InvoiceConfirmedBy")
   deliveredOrders  Order[]       @relation("OrderDeliveredBy")
+  paidOrders       Order[]       @relation("OrderPaidBy")
   invoiceEdits     InvoiceEdit[]
   auditLogs        AuditLog[]
 }
@@ -248,11 +249,17 @@ model Order {
   confirmedAt    DateTime?
   deliveredAt    DateTime?
   deliveredByUserId String?
+  paidAt         DateTime?
+  paidByUserId   String?
+  // عدد بنود الإضافة التي أرسلها الزبون ولم يؤكدها الكاشير بعد
+  pendingAdditionCount Int @default(0)
+  pendingAdditionAt    DateTime?
 
   branch      Branch       @relation(fields: [branchId], references: [id])
   table       DiningTable  @relation(fields: [tableId], references: [id])
   customer    Customer?    @relation(fields: [customerId], references: [id])
   deliveredBy User?        @relation("OrderDeliveredBy", fields: [deliveredByUserId], references: [id])
+  paidBy      User?        @relation("OrderPaidBy", fields: [paidByUserId], references: [id])
   items       OrderItem[]
   invoice     Invoice?
 
@@ -305,6 +312,7 @@ model Invoice {
   issuedAt         DateTime?
   confirmedByUserId String?
   lockedAt         DateTime?
+  paidAt           DateTime?
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -328,7 +336,7 @@ model InvoiceItem {
   quantity       Int
   note           String?
   lineTotalMinor Int
-  source         String @default("CUSTOMER") // CUSTOMER | CASHIER_ADDED
+  source         String @default("CUSTOMER") // CUSTOMER | CUSTOMER_ADDED | CASHIER_ADDED
   sortOrder      Int    @default(0)
 
   invoice  Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
@@ -364,7 +372,7 @@ model InvoiceEdit {
   @@index([invoiceId, createdAt])
 }
 
-// هيكل مستقبلي — غير مستخدم في MVP
+// يُسجَّل عند «تم الدفع» — يقفل الفاتورة نهائياً
 model Payment {
   id          String   @id @default(cuid())
   invoiceId   String

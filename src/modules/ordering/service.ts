@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
-import { ORDER_STATUS } from "@/lib/constants";
+import { CUSTOMER_ADDITION_STATUSES, ORDER_STATUS } from "@/lib/constants";
 import type { PublicOrderView } from "./types";
 
 export type { PublicOrderView } from "./types";
@@ -305,6 +305,122 @@ export async function createOrder(
   }
 }
 
+export type AddedOrderItems = {
+  totalMinor: number;
+  addedMinor: number;
+  addedCount: number;
+};
+
+/**
+ * إضافة أصناف إلى طلب قائم (بعد تأكيد الكاشير وقبل الدفع).
+ * تُضاف البنود إلى الفاتورة الحالية ويُنبَّه الكاشير لتأكيد الإضافة.
+ */
+export async function addOrderItems(
+  token: string,
+  input: { items: CreateOrderItemInput[] }
+): Promise<AddedOrderItems> {
+  if (!token || token.length < 10) {
+    throw new AppError("رابط الطلب غير صالح", 404, "NOT_FOUND");
+  }
+
+  const order = await db.order.findUnique({
+    where: { publicToken: token },
+    include: { invoice: true }
+  });
+  if (!order || !order.invoice) throw new AppError("الطلب غير موجود", 404, "NOT_FOUND");
+
+  if (order.status === ORDER_STATUS.PAID || order.invoice.lockedAt) {
+    throw new AppError("تم دفع هذه الفاتورة ولا يمكن إضافة أصناف", 409, "INVOICE_LOCKED");
+  }
+  if (!CUSTOMER_ADDITION_STATUSES.includes(order.status)) {
+    throw new AppError(
+      "يمكنك إضافة أصناف بعد أن يؤكد الكاشير طلبك",
+      409,
+      "NOT_CONFIRMED"
+    );
+  }
+
+  const lines = await priceLines(order.branchId, input.items);
+  if (lines.length === 0) throw new AppError("لم تُضف أي أصناف", 422, "EMPTY_ADDITION");
+
+  const addedMinor = lines.reduce((sum, line) => sum + line.lineTotalMinor, 0);
+  const addedCount = lines.reduce((sum, line) => sum + line.quantity, 0);
+  const now = new Date();
+
+  const invoice = await db.$transaction(async (tx) => {
+    // حارس ذرّي: لا نضيف إلى فاتورة قُفلت في هذه الأثناء
+    const changed = await tx.invoice.updateMany({
+      where: { id: order.invoice!.id, lockedAt: null },
+      data: {
+        subtotalMinor: { increment: addedMinor },
+        totalMinor: { increment: addedMinor },
+        version: { increment: 1 }
+      }
+    });
+    if (changed.count !== 1) {
+      throw new AppError("تم دفع هذه الفاتورة ولا يمكن إضافة أصناف", 409, "INVOICE_LOCKED");
+    }
+
+    const last = await tx.invoiceItem.aggregate({
+      where: { invoiceId: order.invoice!.id },
+      _max: { sortOrder: true }
+    });
+    let sortOrder = (last._max.sortOrder ?? -1) + 1;
+
+    for (const line of lines) {
+      await tx.invoiceItem.create({
+        data: {
+          invoiceId: order.invoice!.id,
+          menuItemId: line.menuItemId,
+          nameSnapshot: line.name,
+          unitPriceMinor: line.unitPriceMinor,
+          quantity: line.quantity,
+          note: line.note,
+          lineTotalMinor: line.lineTotalMinor,
+          source: "CUSTOMER_ADDED",
+          sortOrder: sortOrder++,
+          options: {
+            create: line.options.map((option) => ({
+              optionId: option.optionId,
+              groupNameSnapshot: option.groupName,
+              nameSnapshot: option.name,
+              priceDeltaMinor: option.priceDeltaMinor
+            }))
+          }
+        }
+      });
+    }
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        pendingAdditionCount: { increment: lines.length },
+        pendingAdditionAt: now
+      }
+    });
+
+    await tx.auditLog.create({
+      data: {
+        entityType: "Order",
+        entityId: order.id,
+        action: "CUSTOMER_ADDED_ITEMS",
+        afterJson: JSON.stringify({
+          addedMinor,
+          items: lines.map((line) => ({
+            name: line.name,
+            quantity: line.quantity,
+            unitPriceMinor: line.unitPriceMinor
+          }))
+        })
+      }
+    });
+
+    return tx.invoice.findUniqueOrThrow({ where: { id: order.invoice!.id } });
+  }, { maxWait: 5000, timeout: 20000 });
+
+  return { totalMinor: invoice.totalMinor, addedMinor, addedCount };
+}
+
 export async function getPublicOrder(token: string): Promise<PublicOrderView | null> {
   if (!token || token.length < 10) return null;
   const order = await db.order.findUnique({
@@ -349,15 +465,22 @@ export async function getPublicOrder(token: string): Promise<PublicOrderView | n
     ? order.invoice!.totalMinor
     : originalItems.reduce((sum, item) => sum + item.lineTotalMinor, 0);
 
+  const canAddItems =
+    CUSTOMER_ADDITION_STATUSES.includes(order.status) && !order.invoice?.lockedAt;
+
   return {
     orderNumber: order.orderNumber,
     status: order.status,
     tableNumber: order.table.number,
+    tableId: order.tableId,
     createdAt: order.createdAt.toISOString(),
     confirmedAt: order.confirmedAt?.toISOString() ?? null,
     deliveredAt: order.deliveredAt?.toISOString() ?? null,
+    paidAt: order.paidAt?.toISOString() ?? null,
     note: order.note,
     totalMinor,
-    items
+    items,
+    canAddItems,
+    additionsPending: order.pendingAdditionCount > 0
   };
 }
