@@ -1,4 +1,4 @@
-// حالة الدفع وإضافات الزبون
+-- حالة الدفع وإضافات الزبون
 ALTER TABLE "Order"
   ADD COLUMN "paidAt" TIMESTAMP(3),
   ADD COLUMN "paidByUserId" TEXT,

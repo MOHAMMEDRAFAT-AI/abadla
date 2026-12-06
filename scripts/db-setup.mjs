@@ -75,7 +75,21 @@ function run(command, args) {
 }
 
 run("npx", ["prisma", "generate"]);
-run("npx", ["prisma", "migrate", "deploy"]);
+const migrate = spawnSync("npx", ["prisma", "migrate", "deploy"], {
+  stdio: "inherit",
+  env,
+  shell: true
+});
+if (migrate.status !== 0) {
+  // إذا فشل ترحيل سابق (مثل خطأ تعليق SQL في 20261205000000_paid_status)، نعلّمه كـ rolled-back ونعيد المحاولة
+  console.log("\n→ محاولة استعادة الترحيل المتعثر وإعادة التطبيق...");
+  spawnSync("npx", ["prisma", "migrate", "resolve", "--rolled-back", "20261205000000_paid_status"], {
+    stdio: "inherit",
+    env,
+    shell: true
+  });
+  run("npx", ["prisma", "migrate", "deploy"]);
+}
 run("node", ["prisma/seed.mjs"]);
 
 console.log("\n✓ قاعدة البيانات جاهزة وتم زرع القائمة.\n");
