@@ -88,7 +88,15 @@ export const PERMISSIONS = {
   INVOICE_PRINT: "invoice:print",
   CATALOG_MANAGE: "catalog:manage",
   USER_MANAGE: "user:manage",
-  REPORT_VIEW: "report:view"
+  REPORT_VIEW: "report:view",
+  FINANCE_VIEW: "finance:view",
+  FINANCE_CASH: "finance:cash",
+  FINANCE_EXPENSE: "finance:expense",
+  FINANCE_EXPENSE_APPROVE: "finance:expense:approve",
+  FINANCE_MANAGE: "finance:manage",
+  FINANCE_CLOSE: "finance:close",
+  FINANCE_REFUND: "finance:refund",
+  FINANCE_ADJUST: "finance:adjust"
 } as const;
 
 export const ROLE = {
@@ -100,6 +108,7 @@ export const PERMISSION_GROUPS: { key: string; name: string }[] = [
   { key: "orders", name: "الطلبات" },
   { key: "invoices", name: "الفواتير" },
   { key: "catalog", name: "قائمة الطعام" },
+  { key: "finance", name: "الإدارة المالية" },
   { key: "users", name: "المستخدمون" },
   { key: "reports", name: "التقارير" }
 ];

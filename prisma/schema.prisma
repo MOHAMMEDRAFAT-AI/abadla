@@ -32,6 +32,14 @@ model Branch {
   invoices      Invoice[]
   sequences     OrderSequence[]
   settings      AppSetting[]
+
+  paymentMethods        PaymentMethod[]
+  cashRegister          CashRegister?
+  cashShifts            CashShift[]
+  financialTransactions FinancialTransaction[]
+  expenseCategories     ExpenseCategory[]
+  expenses              Expense[]
+  dailyClosings         DailyClosing[]
 }
 
 // ───────────────────────────── الهوية والصلاحيات ─────────────────────────────
@@ -56,6 +64,18 @@ model User {
   payments         Payment[]     @relation("PaymentActor")
   invoiceEdits     InvoiceEdit[]
   auditLogs        AuditLog[]
+
+  cashShiftsEmployee     CashShift[]           @relation("CashShiftEmployee")
+  cashShiftsReceived     CashShift[]           @relation("CashShiftReceivedFrom")
+  cashShiftsOpened       CashShift[]           @relation("CashShiftOpenedBy")
+  cashShiftsClosed       CashShift[]           @relation("CashShiftClosedBy")
+  financialTransactions  FinancialTransaction[]
+  expensesCreated        Expense[]             @relation("ExpenseCreatedBy")
+  expensesApproved       Expense[]             @relation("ExpenseApprovedBy")
+  expensesCancelled      Expense[]             @relation("ExpenseCancelledBy")
+  dailyClosings          DailyClosing[]        @relation("DailyClosingClosedBy")
+  dailyClosingsReopened  DailyClosing[]        @relation("DailyClosingReopenedBy")
+  refundedOrders         Order[]               @relation("OrderRefundedBy")
 }
 
 model Role {
@@ -265,6 +285,10 @@ model Order {
   deliveredByUserId String?
   paidAt         DateTime?
   paidByUserId   String?
+  // الاسترجاع المالي — لا يُحذف الطلب، وتُسجَّل حركة عكسية في السجل المالي.
+  refundedAt     DateTime?
+  refundedMinor  Int      @default(0)
+  refundedByUserId String?
   // من أنشأ الطلب (كاشير نقطة البيع) — null للطلبات القادمة من الموقع
   createdByUserId String?
   // عدد بنود الإضافة التي أرسلها الزبون ولم يؤكدها الكاشير بعد
@@ -276,9 +300,11 @@ model Order {
   customer    Customer?    @relation(fields: [customerId], references: [id])
   deliveredBy User?        @relation("OrderDeliveredBy", fields: [deliveredByUserId], references: [id])
   paidBy      User?        @relation("OrderPaidBy", fields: [paidByUserId], references: [id])
+  refundedBy  User?        @relation("OrderRefundedBy", fields: [refundedByUserId], references: [id])
   createdBy   User?        @relation("OrderCreatedBy", fields: [createdByUserId], references: [id])
   items       OrderItem[]
   invoice     Invoice?
+  financialTransactions FinancialTransaction[]
 
   @@unique([branchId, dateKey, orderNumber])
   @@index([branchId, status, createdAt])
@@ -341,6 +367,7 @@ model Invoice {
   items       InvoiceItem[]
   payments    Payment[]
   edits       InvoiceEdit[]
+  financialTransactions FinancialTransaction[]
 
   @@unique([branchId, dateKey, invoiceNumber])
   @@index([branchId, status])
@@ -395,8 +422,10 @@ model InvoiceEdit {
 model Payment {
   id          String   @id @default(cuid())
   invoiceId   String
-  method      String   // CASH | CARD | JAWWAL_PAY
-  provider    String   @default("CASH") // CASH | CARD | JAWWAL_PAY
+  method      String   // CASH | CARD | PALESTINE_BANK | JAWWAL_PAY | PALPAY
+  provider    String   @default("CASH") // لقطة اسم الوسيلة وقت الدفع
+  paymentMethodId String?
+  type        String   @default("PAYMENT") // PAYMENT | REFUND
   amountMinor Int
   // لقطة مالية وقت الدفع — الإجمالي قبل الخصم، الخصم، والمبلغ النهائي (amountMinor)
   subtotalMinor Int    @default(0)
@@ -406,13 +435,19 @@ model Payment {
   externalRef String?
   rawResponse String?
   actorUserId String?
+  cashShiftId String?
+  idempotencyKey String? @unique
   createdAt   DateTime @default(now())
 
   invoice Invoice @relation(fields: [invoiceId], references: [id])
   actor   User?   @relation("PaymentActor", fields: [actorUserId], references: [id])
+  paymentMethod PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
+  cashShift     CashShift?     @relation(fields: [cashShiftId], references: [id])
+  financialTransactions FinancialTransaction[]
 
   @@index([invoiceId])
   @@index([actorUserId])
+  @@index([cashShiftId])
 }
 
 // ───────────────────────────── التشغيل ─────────────────────────────
@@ -464,5 +499,207 @@ model UploadedImage {
   data      Bytes
   createdAt DateTime @default(now())
 
+  expenses Expense[]
+
   @@index([createdAt])
+}
+
+// ───────────────────────────── الإدارة المالية ─────────────────────────────
+
+/// وسائل الدفع القابلة للإدارة من إعدادات النظام.
+model PaymentMethod {
+  id        String   @id @default(cuid())
+  branchId  String
+  key       String   // CASH | CARD | PALESTINE_BANK | JAWWAL_PAY | PALPAY
+  name      String
+  kind      String   @default("CASH") // CASH | ELECTRONIC
+  isCash    Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  payments              Payment[]
+  financialTransactions FinancialTransaction[]
+  expenses              Expense[]
+
+  @@unique([branchId, key])
+  @@index([branchId, sortOrder])
+}
+
+/// الصندوق المركزي — صندوق نقدي واحد لكل فرع، لا يتصفّر عند تغيير الموظف.
+model CashRegister {
+  id                  String   @id @default(cuid())
+  branchId            String   @unique
+  name                String   @default("الصندوق المركزي")
+  openingBalanceMinor Int      @default(0)
+  openedAt            DateTime @default(now())
+  isActive            Boolean  @default(true)
+  updatedAt           DateTime @updatedAt
+
+  branch Branch @relation(fields: [branchId], references: [id])
+}
+
+/// فترة مسؤولية موظف عن الصندوق — استلام وتسليم دون إنشاء صندوق جديد.
+model CashShift {
+  id                    String   @id @default(cuid())
+  branchId              String
+  businessDate          String   // YYYY-MM-DD حسب يوم العمل المالي
+  status                String   @default("OPEN") // OPEN | CLOSED
+  employeeUserId        String
+  receivedFromUserId    String?
+  openedByUserId        String?
+  closedByUserId        String?
+  openedAt              DateTime @default(now())
+  closedAt              DateTime?
+  expectedOpeningMinor  Int      @default(0)
+  countedOpeningMinor   Int?
+  openingDifferenceMinor Int?
+  expectedClosingMinor  Int?
+  countedClosingMinor   Int?
+  closingDifferenceMinor Int?
+  note                  String?
+  createdAt             DateTime @default(now())
+
+  branch       Branch @relation(fields: [branchId], references: [id])
+  employee     User   @relation("CashShiftEmployee", fields: [employeeUserId], references: [id])
+  receivedFrom User?  @relation("CashShiftReceivedFrom", fields: [receivedFromUserId], references: [id])
+  openedBy     User?  @relation("CashShiftOpenedBy", fields: [openedByUserId], references: [id])
+  closedBy     User?  @relation("CashShiftClosedBy", fields: [closedByUserId], references: [id])
+
+  payments              Payment[]
+  expenses              Expense[]
+  financialTransactions FinancialTransaction[]
+
+  @@index([branchId, status])
+  @@index([branchId, businessDate, openedAt])
+  @@index([employeeUserId, openedAt])
+}
+
+/// سجل الحركات المالية الموحّد — المصدر الوحيد لحساب الصندوق والتقارير.
+model FinancialTransaction {
+  id              String   @id @default(cuid())
+  reference       String   @unique // FT-YYYYMMDD-XXXXXX
+  branchId        String
+  type            String   // SALE | REFUND | EXPENSE | CASH_DEPOSIT | CASH_WITHDRAWAL | ADJUSTMENT | OPENING
+  direction       String   // IN | OUT
+  amountMinor     Int
+  cashDeltaMinor  Int      @default(0) // + يدخل الصندوق، - يخرج، 0 إلكتروني
+  paymentMethodId String?
+  paymentMethodKey String? // لقطة لا تتغير عند تعديل وسيلة الدفع لاحقاً
+  businessDate    String
+  occurredAt      DateTime @default(now())
+  actorUserId     String?
+  cashShiftId     String?
+  orderId         String?
+  invoiceId       String?
+  paymentId       String?
+  expenseId       String?
+  description     String?
+  status          String   @default("POSTED") // POSTED | REVERSED
+  idempotencyKey  String?  @unique
+  reversalOfId    String?  @unique
+  createdAt       DateTime @default(now())
+
+  branch        Branch        @relation(fields: [branchId], references: [id])
+  actor         User?         @relation(fields: [actorUserId], references: [id])
+  paymentMethod PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
+  cashShift     CashShift?    @relation(fields: [cashShiftId], references: [id])
+  order         Order?        @relation(fields: [orderId], references: [id])
+  invoice       Invoice?      @relation(fields: [invoiceId], references: [id])
+  payment       Payment?      @relation(fields: [paymentId], references: [id])
+  expense       Expense?      @relation(fields: [expenseId], references: [id])
+  reversalOf    FinancialTransaction? @relation("TransactionReversal", fields: [reversalOfId], references: [id])
+  reversedBy    FinancialTransaction? @relation("TransactionReversal")
+
+  @@index([branchId, businessDate, type])
+  @@index([branchId, occurredAt])
+  @@index([cashShiftId])
+  @@index([actorUserId])
+  @@index([orderId])
+}
+
+/// تصنيفات المصروفات القابلة للإدارة (مواد غذائية / تشغيلية / إدارية).
+model ExpenseCategory {
+  id        String   @id @default(cuid())
+  branchId  String
+  key       String
+  name      String
+  group     String   @default("OPERATIONAL") // FOOD | OPERATIONAL | ADMIN
+  parentId  String?
+  sortOrder Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  branch   Branch          @relation(fields: [branchId], references: [id])
+  parent   ExpenseCategory? @relation("ExpenseCategoryTree", fields: [parentId], references: [id])
+  children ExpenseCategory[] @relation("ExpenseCategoryTree")
+  expenses Expense[]
+
+  @@unique([branchId, key])
+  @@index([branchId, group, sortOrder])
+}
+
+/// مصروف — يُسجَّل مرة واحدة ويولّد حركة مالية مرتبطة.
+model Expense {
+  id              String   @id @default(cuid())
+  branchId        String
+  categoryId      String
+  description     String
+  amountMinor     Int
+  expenseDate     DateTime
+  businessDate    String
+  actorUserId     String
+  vendor          String?
+  paymentMethodId String?
+  paymentMethodKey String?
+  notes           String?
+  receiptUploadId String?
+  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED | CANCELLED
+  approvedByUserId String?
+  approvedAt      DateTime?
+  cancelledByUserId String?
+  cancelledAt     DateTime?
+  cancelReason    String?
+  cashShiftId     String?
+  idempotencyKey  String?  @unique
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  branch        Branch        @relation(fields: [branchId], references: [id])
+  category      ExpenseCategory @relation(fields: [categoryId], references: [id])
+  actor         User          @relation("ExpenseCreatedBy", fields: [actorUserId], references: [id])
+  approvedBy    User?         @relation("ExpenseApprovedBy", fields: [approvedByUserId], references: [id])
+  cancelledBy   User?         @relation("ExpenseCancelledBy", fields: [cancelledByUserId], references: [id])
+  paymentMethod PaymentMethod? @relation(fields: [paymentMethodId], references: [id])
+  cashShift     CashShift?    @relation(fields: [cashShiftId], references: [id])
+  receiptUpload UploadedImage? @relation(fields: [receiptUploadId], references: [id])
+  financialTransactions FinancialTransaction[]
+
+  @@index([branchId, businessDate, status])
+  @@index([branchId, categoryId])
+  @@index([actorUserId])
+}
+
+/// إغلاق اليوم المالي — لقطة ثابتة قابلة للرجوع إليها.
+model DailyClosing {
+  id             String   @id @default(cuid())
+  branchId       String
+  businessDate   String
+  status         String   @default("CLOSED") // CLOSED | REOPENED
+  totalsJson     String
+  closedAt       DateTime @default(now())
+  closedByUserId String
+  reopenedAt     DateTime?
+  reopenedByUserId String?
+  note           String?
+
+  branch     Branch @relation(fields: [branchId], references: [id])
+  closedBy   User   @relation("DailyClosingClosedBy", fields: [closedByUserId], references: [id])
+  reopenedBy User?  @relation("DailyClosingReopenedBy", fields: [reopenedByUserId], references: [id])
+
+  @@unique([branchId, businessDate])
+  @@index([branchId, status])
 }

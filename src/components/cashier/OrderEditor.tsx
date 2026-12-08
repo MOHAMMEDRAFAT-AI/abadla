@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock3,
-  CreditCard,
   FileText,
   Lock,
   MapPin,
@@ -28,6 +27,14 @@ import { finalTotalMinor, isDiscountValid } from "@/lib/tables";
 import { formatTime, fromMinor, money, moneyWithCurrency, num, toMinor } from "@/lib/money";
 import { QtyStepper, Sheet, StatusPill } from "@/components/ui";
 import { AddItemDialog } from "@/components/cashier/AddItemDialog";
+
+type PaymentMethodOption = { key: string; name: string; isCash: boolean };
+type PaymentLine = { methodKey: string; amount: string };
+
+function parsePaymentAmount(value: string): number {
+  const parsed = Number(value.replace(",", "."));
+  return Number.isFinite(parsed) && parsed > 0 ? toMinor(parsed) : 0;
+}
 
 export function OrderEditor({
   detail,
@@ -55,7 +62,8 @@ export function OrderEditor({
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<"confirm" | "deliver" | "pay" | "additions" | null>(null);
   const [dialog, setDialog] = useState<"confirm" | "deliver" | "pay" | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<"CASH" | "CARD">("CASH");
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethodOption[]>([]);
+  const [payLines, setPayLines] = useState<PaymentLine[]>([]);
   const [editingNote, setEditingNote] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [addOpen, setAddOpen] = useState(false);
@@ -79,6 +87,31 @@ export function OrderEditor({
     setError(null);
   }, [detail.order.id, detail.order.status, detail.order.pendingAdditionCount, detail.invoice?.version]);
 
+  useEffect(() => {
+    let active = true;
+    fetch("/api/finance/payment-methods")
+      .then((response) => response.json())
+      .then((payload: { ok?: boolean; data?: PaymentMethodOption[] }) => {
+        if (!active || !payload?.data?.length) return;
+        setPaymentMethods(
+          payload.data.map((method) => ({
+            key: method.key,
+            name: method.name,
+            isCash: method.isCash
+          }))
+        );
+      })
+      .catch(() => {
+        // تبقى القائمة الافتراضية متاحة عند تعذّر تحميل الوسائل
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const defaultMethodKey =
+    paymentMethods.find((method) => method.isCash)?.key ?? paymentMethods[0]?.key ?? "CASH";
+
   const subtotal = useMemo(
     () => lines.reduce((sum, line) => sum + line.unitPriceMinor * line.quantity, 0),
     [lines]
@@ -91,6 +124,11 @@ export function OrderEditor({
   const currentSignature = editableSignature(lines, note, discountMinor);
   const dirty = !locked && currentSignature !== baseline;
   const finalTotal = finalTotalMinor(subtotal, discountMinor);
+  const paidTotalMinor = payLines.reduce(
+    (sum, line) => sum + parsePaymentAmount(line.amount),
+    0
+  );
+  const remainingMinor = finalTotal - paidTotalMinor;
   const edited =
     (detail.invoice?.version ?? 1) > 1 ||
     lines.some((line) => line.source === "CASHIER_ADDED" || line.source === "CUSTOMER_ADDED") ||
@@ -256,6 +294,32 @@ export function OrderEditor({
       notify(message, "error");
       return;
     }
+    const payments = payLines
+      .map((line) => ({ method: line.methodKey, amountMinor: parsePaymentAmount(line.amount) }))
+      .filter((line) => line.amountMinor > 0);
+    if (payments.length === 0) {
+      const message = "أضف دفعة واحدة على الأقل";
+      setError(message);
+      notify(message, "error");
+      return;
+    }
+    const uniqueMethods = new Set(payments.map((payment) => payment.method));
+    if (uniqueMethods.size !== payments.length) {
+      const message = "لا يمكن تكرار وسيلة الدفع نفسها في الفاتورة";
+      setError(message);
+      notify(message, "error");
+      return;
+    }
+    const paymentsTotal = payments.reduce((sum, payment) => sum + payment.amountMinor, 0);
+    if (paymentsTotal !== finalTotal) {
+      const message =
+        paymentsTotal < finalTotal
+          ? `المبلغ المتبقي غير مسدد: ${moneyWithCurrency(finalTotal - paymentsTotal)}`
+          : `المبلغ المدفوع يتجاوز المطلوب: ${moneyWithCurrency(paymentsTotal - finalTotal)}`;
+      setError(message);
+      notify(message, "error");
+      return;
+    }
     setBusy("pay");
     setError(null);
     try {
@@ -266,11 +330,12 @@ export function OrderEditor({
       const response = await fetch(`/api/cashier/orders/${detail.order.id}/pay`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ method: paymentMethod, discountMinor })
+        body: JSON.stringify({ payments, discountMinor })
       });
       const payload = (await response.json()) as { ok: boolean; error?: string };
       if (!response.ok || !payload.ok) throw new Error(payload.error ?? "تعذّر تسجيل الدفع");
       setDialog(null);
+      setPayLines([]);
       await onRefresh();
       notify("تم تسجيل الدفع وقفل الفاتورة نهائياً");
     } catch (payError) {
@@ -280,6 +345,11 @@ export function OrderEditor({
     } finally {
       setBusy(null);
     }
+  }
+
+  function openPayDialog() {
+    setPayLines([{ methodKey: defaultMethodKey, amount: fromMinor(finalTotal).toFixed(2) }]);
+    setDialog("pay");
   }
 
   function printReceipt() {
@@ -730,7 +800,7 @@ export function OrderEditor({
                 ) : null}
                 <button
                   type="button"
-                  onClick={() => setDialog("pay")}
+                  onClick={openPayDialog}
                   disabled={saving || busy !== null || hasPendingAdditions || discountInvalid}
                   title={hasPendingAdditions ? "أكّد إضافات الزبون قبل الدفع" : undefined}
                   className="btn-saffron btn-sm"
@@ -838,7 +908,7 @@ export function OrderEditor({
             <button
               type="button"
               onClick={payOrder}
-              disabled={busy !== null || discountInvalid}
+              disabled={busy !== null || discountInvalid || remainingMinor !== 0}
               className="btn-saffron flex-1"
             >
               {busy === "pay" ? "جارٍ التسجيل…" : "تأكيد الدفع"}
@@ -866,33 +936,117 @@ export function OrderEditor({
             </div>
           </div>
           <div>
-            <p className="mb-2 text-xs font-bold">طريقة الدفع</p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-xs font-bold">الدفع (يمكن تقسيمه على أكثر من وسيلة)</p>
               <button
                 type="button"
-                onClick={() => setPaymentMethod("CASH")}
-                className={clsx(
-                  "flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition",
-                  paymentMethod === "CASH"
-                    ? "border-ink bg-ink text-toum"
-                    : "border-ink/15 bg-white text-ink/60 hover:border-ink/30"
-                )}
+                onClick={() =>
+                  setPayLines((current) => [
+                    ...current,
+                    {
+                      methodKey:
+                        paymentMethods.find(
+                          (method) => !current.some((line) => line.methodKey === method.key)
+                        )?.key ?? defaultMethodKey,
+                      amount: ""
+                    }
+                  ])
+                }
+                disabled={payLines.length >= Math.max(1, paymentMethods.length)}
+                className="chip text-[10px] disabled:opacity-40"
               >
-                <Banknote className="h-4 w-4" /> نقداً
-              </button>
-              <button
-                type="button"
-                onClick={() => setPaymentMethod("CARD")}
-                className={clsx(
-                  "flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition",
-                  paymentMethod === "CARD"
-                    ? "border-ink bg-ink text-toum"
-                    : "border-ink/15 bg-white text-ink/60 hover:border-ink/30"
-                )}
-              >
-                <CreditCard className="h-4 w-4" /> بطاقة
+                <Plus className="h-3 w-3" /> إضافة دفعة
               </button>
             </div>
+            <div className="space-y-2">
+              {payLines.map((line, index) => (
+                <div key={index} className="flex items-center gap-2">
+                  <select
+                    value={line.methodKey}
+                    onChange={(event) =>
+                      setPayLines((current) =>
+                        current.map((item, itemIndex) =>
+                          itemIndex === index ? { ...item, methodKey: event.target.value } : item
+                        )
+                      )
+                    }
+                    className="field flex-1 py-2 text-xs"
+                  >
+                    {paymentMethods.length === 0 ? <option value="CASH">نقدي</option> : null}
+                    {paymentMethods.map((method) => (
+                      <option
+                        key={method.key}
+                        value={method.key}
+                        disabled={payLines.some(
+                          (item, itemIndex) => itemIndex !== index && item.methodKey === method.key
+                        )}
+                      >
+                        {method.name}
+                        {method.isCash ? " (نقدي)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    value={line.amount}
+                    onChange={(event) =>
+                      setPayLines((current) =>
+                        current.map((item, itemIndex) =>
+                          itemIndex === index ? { ...item, amount: event.target.value } : item
+                        )
+                      )
+                    }
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    className="field w-28 py-2 text-left text-xs tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPayLines((current) =>
+                        current.length === 1
+                          ? current
+                          : current.filter((_, itemIndex) => itemIndex !== index)
+                      )
+                    }
+                    disabled={payLines.length === 1}
+                    aria-label="حذف الدفعة"
+                    className="grid h-8 w-8 place-items-center rounded-lg border border-ink/10 text-ink/40 disabled:opacity-30"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex items-center justify-between rounded-xl bg-toum/70 px-3 py-2 text-[11px]">
+              <span className="text-ink/50">المتبقي من المبلغ المطلوب</span>
+              <span
+                className={remainingMinor === 0 ? "font-bold text-parsley" : "font-bold text-sumac"}
+              >
+                {remainingMinor === 0 ? "مطابق تماماً" : moneyWithCurrency(Math.abs(remainingMinor))}
+              </span>
+            </div>
+            {remainingMinor !== 0 && payLines.length > 0 ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setPayLines((current) =>
+                    current.map((line, index) =>
+                      index === current.length - 1
+                        ? {
+                            ...line,
+                            amount: fromMinor(
+                              Math.max(0, parsePaymentAmount(line.amount) + remainingMinor)
+                            ).toFixed(2)
+                          }
+                        : line
+                    )
+                  )
+                }
+                className="mt-1 text-[10px] font-semibold text-sumac hover:underline"
+              >
+                تعيين المتبقي على آخر دفعة
+              </button>
+            ) : null}
           </div>
           <div className="flex items-start gap-2 rounded-xl bg-sumac/10 px-3 py-2.5 text-[11px] leading-relaxed text-sumac">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

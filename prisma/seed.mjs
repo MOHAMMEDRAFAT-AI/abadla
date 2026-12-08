@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { BRANCH_INFO, SITE_CATEGORIES } from "./site-menu.mjs";
+import { DEFAULT_EXPENSE_CATEGORIES, DEFAULT_PAYMENT_METHODS } from "./finance-seed.mjs";
 
 const db = new PrismaClient();
 
@@ -15,7 +16,15 @@ const PERMISSIONS = [
   ["invoice:print", "طباعة الفواتير", "invoices"],
   ["catalog:manage", "إدارة قائمة الطعام", "catalog"],
   ["user:manage", "إدارة المستخدمين", "users"],
-  ["report:view", "عرض التقارير", "reports"]
+  ["report:view", "عرض التقارير", "reports"],
+  ["finance:view", "عرض الإدارة المالية", "finance"],
+  ["finance:cash", "إدارة الصندوق والورديات", "finance"],
+  ["finance:expense", "تسجيل المصروفات", "finance"],
+  ["finance:expense:approve", "اعتماد ورفض المصروفات", "finance"],
+  ["finance:manage", "إدارة إعدادات الإدارة المالية", "finance"],
+  ["finance:close", "إغلاق اليوم المالي", "finance"],
+  ["finance:refund", "استرجاع المبالغ للزبائن", "finance"],
+  ["finance:adjust", "التسويات وتعديل يوم مالي مغلق", "finance"]
 ];
 
 async function main() {
@@ -80,7 +89,10 @@ async function main() {
     "order:deliver",
     "invoice:edit",
     "invoice:print",
-    "catalog:manage"
+    "catalog:manage",
+    "finance:view",
+    "finance:cash",
+    "finance:expense"
   ];
   for (const permission of allPermissions.filter((p) => cashierKeys.includes(p.key))) {
     await db.rolePermission.upsert({
@@ -154,6 +166,52 @@ async function main() {
         label: n <= 12 ? "صالة" : n <= 20 ? "طاولة عائلية" : "طاولة مميزة"
       }
     });
+  }
+
+  // ── الإدارة المالية: وسائل الدفع وتصنيفات المصروفات والإعدادات ──
+  for (const method of DEFAULT_PAYMENT_METHODS) {
+    await db.paymentMethod.upsert({
+      where: { branchId_key: { branchId: branch.id, key: method.key } },
+      // لا نعيد كتابة الأسماء إن عدّلها المدير لاحقاً.
+      update: {},
+      create: {
+        branchId: branch.id,
+        key: method.key,
+        name: method.name,
+        kind: method.kind,
+        isCash: method.isCash,
+        sortOrder: method.sortOrder
+      }
+    });
+  }
+
+  for (const category of DEFAULT_EXPENSE_CATEGORIES) {
+    await db.expenseCategory.upsert({
+      where: { branchId_key: { branchId: branch.id, key: category.key } },
+      update: {},
+      create: {
+        branchId: branch.id,
+        key: category.key,
+        name: category.name,
+        group: category.group,
+        sortOrder: category.sortOrder
+      }
+    });
+  }
+
+  for (const [key, valueJson] of [
+    ["finance.businessDayStartHour", "4"],
+    ["finance.expenseAutoApprove", "true"],
+    ["finance.timeZone", "Asia/Gaza"]
+  ]) {
+    const existingSetting = await db.appSetting.findFirst({
+      where: { key, branchId: branch.id }
+    });
+    if (!existingSetting) {
+      await db.appSetting.create({
+        data: { key, branchId: branch.id, valueJson }
+      });
+    }
   }
 
   const existingItems = await db.menuItem.count({ where: { branchId: branch.id } });

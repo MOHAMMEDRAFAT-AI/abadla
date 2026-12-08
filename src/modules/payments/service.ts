@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
 import { DELIVERY_STATUS, INVOICE_STATUS, PAYMENT_STATUS } from "@/lib/constants";
+import { toBusinessDate } from "@/lib/finance";
+import { getFinanceSettings } from "@/modules/finance/settings";
+import { postSalePayments } from "@/modules/finance/ledger";
 
 export type InitiatePaymentInput = {
   orderId: string;
@@ -134,17 +137,25 @@ export async function completeDeliveryPayment(
       }
     });
 
-    await tx.payment.create({
-      data: {
-        invoiceId: order.invoice.id,
-        method: "JAWWAL_PAY",
-        provider: "JAWWAL_PAY",
-        amountMinor: order.invoice.totalMinor,
-        status: "COMPLETED",
-        reference: externalRef,
-        externalRef,
-        rawResponse: rawResponse ?? null
-      }
+    const settings = await getFinanceSettings(order.branchId);
+    const businessDate = toBusinessDate(
+      now,
+      settings.businessDayStartHour,
+      settings.timeZone
+    );
+    await postSalePayments(tx, {
+      branchId: order.branchId,
+      orderId: order.id,
+      invoiceId: order.invoice.id,
+      actorUserId: null,
+      businessDate,
+      payments: [{ methodKey: "JAWWAL_PAY", amountMinor: order.invoice.totalMinor }],
+      subtotalMinor: order.invoice.subtotalMinor,
+      discountMinor: order.invoice.discountMinor,
+      externalRef,
+      rawResponse: rawResponse ?? null,
+      idempotencyPrefix: `delivery:${order.id}`,
+      description: "تحصيل مبيعات توصيل عبر جوال بي"
     });
 
     await tx.auditLog.create({

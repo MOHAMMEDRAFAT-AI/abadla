@@ -2,8 +2,11 @@ import "server-only";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
 import { DELIVERY_STATUS, EDITABLE_ORDER_STATUSES, ORDER_CHANNEL, ORDER_STATUS, PAYMENT_STATUS } from "@/lib/constants";
+import { toBusinessDate, validateSplitPayments } from "@/lib/finance";
 import { isDiscountValid } from "@/lib/tables";
 import { priceLines, type CreateOrderItemInput } from "@/modules/ordering/service";
+import { getFinanceSettings } from "@/modules/finance/settings";
+import { postSalePayments } from "@/modules/finance/ledger";
 import type { SessionUser } from "@/lib/auth";
 import type { CashierOrderDetail, CashierOrderSummary } from "./types";
 
@@ -522,14 +525,24 @@ export async function confirmOrderAdditions(
   });
 }
 
-/** تحويل الفاتورة إلى «تم الدفع» وقفلها نهائياً. */
+/** تحويل الفاتورة إلى «تم الدفع» وقفلها نهائياً، مع دعم الدفع الهجين. */
 export async function markOrderPaid(
   branchId: string,
   orderId: string,
   actor: SessionUser,
   method: "CASH" | "CARD" = "CASH",
-  options?: { discountMinor?: number }
+  options?: {
+    discountMinor?: number;
+    payments?: { methodKey: string; amountMinor: number }[];
+  }
 ) {
+  const settings = await getFinanceSettings(branchId);
+  const businessDate = toBusinessDate(
+    new Date(),
+    settings.businessDayStartHour,
+    settings.timeZone
+  );
+
   return db.$transaction(async (tx) => {
     const order = await tx.order.findFirst({
       where: { id: orderId, branchId },
@@ -557,6 +570,18 @@ export async function markOrderPaid(
       throw new AppError("قيمة الخصم غير صالحة أو تتجاوز المجموع الفرعي", 422, "BAD_DISCOUNT");
     }
     const totalMinor = subtotalMinor - discountMinor;
+
+    const requestedPayments =
+      options?.payments && options.payments.length > 0
+        ? options.payments.map((payment) => ({
+            method: payment.methodKey,
+            amountMinor: payment.amountMinor
+          }))
+        : [{ method, amountMinor: totalMinor }];
+    const validation = validateSplitPayments(requestedPayments, totalMinor);
+    if (!validation.ok) {
+      throw new AppError(validation.error, 422, "PAYMENT_TOTAL_MISMATCH");
+    }
 
     const now = new Date();
     const changed = await tx.order.updateMany({
@@ -586,17 +611,19 @@ export async function markOrderPaid(
       }
     });
 
-    await tx.payment.create({
-      data: {
-        invoiceId: order.invoice.id,
-        method,
-        provider: method,
-        subtotalMinor,
-        discountMinor,
-        amountMinor: totalMinor,
-        status: "COMPLETED",
-        actorUserId: actor.id
-      }
+    const paymentResult = await postSalePayments(tx, {
+      branchId,
+      orderId,
+      invoiceId: order.invoice.id,
+      actorUserId: actor.id,
+      businessDate,
+      payments: validation.payments.map((payment) => ({
+        methodKey: payment.method,
+        amountMinor: payment.amountMinor
+      })),
+      subtotalMinor,
+      discountMinor,
+      idempotencyPrefix: `sale:${orderId}`
     });
 
     await tx.invoiceEdit.create({
@@ -608,7 +635,7 @@ export async function markOrderPaid(
           subtotalMinor,
           discountMinor,
           totalMinor,
-          method,
+          payments: validation.payments,
           paidBy: actor.name
         })
       }
@@ -626,7 +653,7 @@ export async function markOrderPaid(
           subtotalMinor,
           discountMinor,
           totalMinor,
-          method
+          payments: validation.payments
         })
       }
     });
@@ -635,7 +662,9 @@ export async function markOrderPaid(
       paidAt: now.toISOString(),
       subtotalMinor,
       discountMinor,
-      totalMinor
+      totalMinor,
+      payments: validation.payments,
+      shiftId: paymentResult.shift?.id ?? null
     };
   });
 }

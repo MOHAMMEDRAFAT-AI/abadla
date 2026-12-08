@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import clsx from "clsx";
-import { BookOpen, Grid3X3, LayoutList, LogOut, ShieldCheck, Truck } from "lucide-react";
+import { BookOpen, Grid3X3, LayoutList, LogOut, ShieldCheck, Truck, Wallet } from "lucide-react";
 import { Brand } from "@/components/ui";
 
 export function CashierNav({
@@ -16,13 +16,15 @@ export function CashierNav({
   const [loggingOut, setLoggingOut] = useState(false);
 
   const canManageCatalog = user.permissions.includes("catalog:manage");
+  const canViewFinance = user.permissions.includes("finance:view");
   const roleLabel = user.roles.includes("ADMIN") ? "مدير النظام" : "كاشير";
 
   const links = [
     { href: "/cashier/tables", label: "الطاولات والكاشير", icon: Grid3X3, show: true },
     { href: "/cashier", label: "الطلبات", icon: LayoutList, show: true },
     { href: "/cashier/delivery", label: "التوصيل", icon: Truck, show: true },
-    { href: "/cashier/menu", label: "قائمة الطعام", icon: BookOpen, show: canManageCatalog }
+    { href: "/cashier/menu", label: "قائمة الطعام", icon: BookOpen, show: canManageCatalog },
+    { href: "/cashier/finance", label: "الإدارة المالية", icon: Wallet, show: canViewFinance }
   ];
 
   async function logout() {
