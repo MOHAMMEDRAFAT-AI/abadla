@@ -113,6 +113,28 @@
     display: none;
   }
 
+  /* شريط تمرير أفقي رفيع وواضح — يسمح بالتمرير على الدسكتوب مثل الهاتف. */
+  .scroll-x {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(23, 19, 16, 0.28) transparent;
+  }
+  .scroll-x::-webkit-scrollbar {
+    height: 6px;
+  }
+  .scroll-x::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .scroll-x::-webkit-scrollbar-thumb {
+    background-color: rgba(23, 19, 16, 0.28);
+    border-radius: 999px;
+  }
+  .scroll-x:hover::-webkit-scrollbar-thumb {
+    background-color: rgba(23, 19, 16, 0.42);
+  }
+
   .grill-lines {
     background-image: repeating-linear-gradient(
       100deg,

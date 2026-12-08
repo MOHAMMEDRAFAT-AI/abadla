@@ -341,7 +341,7 @@ export function TablesBoard({
             </span>
           </div>
 
-          <div className="flex gap-2 overflow-x-auto px-3 py-2.5 sm:px-4">
+          <div className="scroll-x flex gap-2 px-3 py-2.5 sm:px-4">
             {interventions.map((item) => {
               const meta = INTERVENTION_META[item.primaryKind];
               const Icon = meta.icon;

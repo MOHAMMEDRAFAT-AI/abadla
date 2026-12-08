@@ -510,7 +510,7 @@ export function MenuManager({
               className="field py-2.5 pr-9 text-xs"
             />
           </div>
-          <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
+          <div className="scroll-x flex gap-1.5 pb-1">
             <button
               type="button"
               onClick={() => setCategoryId("all")}

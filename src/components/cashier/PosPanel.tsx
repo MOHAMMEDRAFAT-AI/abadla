@@ -303,7 +303,7 @@ export function PosPanel({
             </div>
 
             {!search ? (
-              <div className="no-scrollbar mb-3 flex gap-1.5 overflow-x-auto pb-1">
+              <div className="scroll-x mb-3 flex gap-1.5 pb-1">
                 {menu.map((category) => (
                   <button
                     key={category.id}

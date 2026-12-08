@@ -420,7 +420,7 @@ export function CustomerMenu({
 
       <nav className="sticky top-0 z-30 border-b border-ink/10 bg-toum/92 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-8">
-          <div className="no-scrollbar flex flex-1 items-center gap-2 overflow-x-auto">
+          <div className="scroll-x flex flex-1 items-center gap-2 pb-1">
             {categories.map((category) => (
               <button
                 key={category.id}
