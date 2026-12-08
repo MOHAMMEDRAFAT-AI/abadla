@@ -195,8 +195,10 @@ function riyadhDateKey(date = new Date()) {
  */
 async function lockTableForOrder(tx: Prisma.TransactionClient, tableId: string) {
   if (!process.env.DATABASE_URL?.startsWith("postgres")) return;
+  // pg_advisory_xact_lock يعيد نوع void، وPrisma لا يستطيع فكّ تسلسل هذا النوع.
+  // نغلّفه باستعلام فرعي يعيد عدداً صحيحاً حتى تعمل القراءة بأمان.
   await tx.$queryRawUnsafe(
-    "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
+    "SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext($1)::bigint)) AS _lock",
     `order-table:${tableId}`
   );
 }

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import {
+  AlertTriangle,
   Banknote,
   CheckCircle2,
   Clock3,
@@ -10,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  TimerReset,
   Truck,
   Utensils,
   Wifi,
@@ -18,8 +20,12 @@ import {
 } from "lucide-react";
 import type { CategoryView } from "@/modules/catalog/types";
 import type { CashierOrderDetail } from "@/modules/billing/types";
-import type { CashierTable, CashierTablesSummary } from "@/modules/tables/types";
-import type { TableStatus } from "@/lib/tables";
+import type {
+  CashierTable,
+  CashierTableIntervention,
+  CashierTablesSummary
+} from "@/modules/tables/types";
+import type { TableInterventionKind, TableStatus } from "@/lib/tables";
 import { TABLE_STATUS_HINT, TABLE_STATUS_LABEL } from "@/lib/tables";
 import { formatDate, money, num, timeAgo } from "@/lib/money";
 import { OrderEditor } from "@/components/cashier/OrderEditor";
@@ -51,17 +57,50 @@ const TABLE_TONE: Record<
   }
 };
 
+const INTERVENTION_META: Record<
+  TableInterventionKind,
+  { label: string; icon: typeof Clock3; chip: string; accent: string }
+> = {
+  ADDITIONS_PENDING: {
+    label: "إضافات بانتظار التأكيد",
+    icon: Plus,
+    chip: "bg-sumac text-toum",
+    accent: "border-sumac/50"
+  },
+  AWAITING_CONFIRMATION: {
+    label: "دون تجهيز",
+    icon: TimerReset,
+    chip: "bg-saffron text-[#6b4706]",
+    accent: "border-saffron/60"
+  },
+  AWAITING_DELIVERY: {
+    label: "لم يُسلَّم بعد",
+    icon: Utensils,
+    chip: "bg-saffron/80 text-[#6b4706]",
+    accent: "border-saffron/50"
+  },
+  AWAITING_PAYMENT: {
+    label: "لم يُدفع بعد",
+    icon: Banknote,
+    chip: "bg-sumac/85 text-toum",
+    accent: "border-sumac/40"
+  }
+};
+
 export function TablesBoard({
   initialTables,
   initialSummary,
+  initialInterventions,
   menu
 }: {
   initialTables: CashierTable[];
   initialSummary: CashierTablesSummary;
+  initialInterventions: CashierTableIntervention[];
   menu: CategoryView[];
 }) {
   const [tables, setTables] = useState(initialTables);
   const [summary, setSummary] = useState(initialSummary);
+  const [interventions, setInterventions] = useState(initialInterventions);
   const [filter, setFilter] = useState<Filter>("ALL");
   const [search, setSearch] = useState("");
   const [connected, setConnected] = useState(false);
@@ -92,11 +131,16 @@ export function TablesBoard({
       if (!response.ok) return;
       const payload = (await response.json()) as {
         ok: boolean;
-        data?: { tables: CashierTable[]; summary: CashierTablesSummary };
+        data?: {
+          tables: CashierTable[];
+          summary: CashierTablesSummary;
+          interventions?: CashierTableIntervention[];
+        };
       };
       if (payload.ok && payload.data) {
         setTables(payload.data.tables);
         setSummary(payload.data.summary);
+        setInterventions(payload.data.interventions ?? []);
       }
     } catch {
       /* إعادة المحاولة في الدورة القادمة */
@@ -197,6 +241,11 @@ export function TablesBoard({
     void loadTables();
   }
 
+  function openIntervention(item: CashierTableIntervention) {
+    setDetail(null);
+    setActiveOrderId(item.orderId);
+  }
+
   function closeOrder() {
     setActiveOrderId(null);
     setDetail(null);
@@ -271,6 +320,77 @@ export function TablesBoard({
           </button>
         </div>
       </div>
+
+      {interventions.length > 0 ? (
+        <section className="mt-4 overflow-hidden rounded-2xl border border-sumac/35 bg-sumac/[0.06] shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sumac/15 px-3 py-2.5 sm:px-4">
+            <div className="flex items-center gap-2.5">
+              <span className="relative grid h-9 w-9 place-items-center rounded-xl bg-sumac text-toum">
+                <AlertTriangle className="h-4 w-4" />
+                <span className="absolute -left-1 -top-1 h-2.5 w-2.5 animate-ping rounded-full bg-sumac/60" />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-ink">طاولات بحاجة للتدخل الآن</h2>
+                <p className="text-[10px] text-ink/45">
+                  {num(interventions.length)} طاولة · الوقت محسوب من آخر تفاعل على الطلب
+                </p>
+              </div>
+            </div>
+            <span className="rounded-full bg-sumac px-2.5 py-1 text-[10px] font-bold tabular-nums text-toum">
+              {num(interventions.length)}
+            </span>
+          </div>
+
+          <div className="flex gap-2 overflow-x-auto px-3 py-2.5 sm:px-4">
+            {interventions.map((item) => {
+              const meta = INTERVENTION_META[item.primaryKind];
+              const Icon = meta.icon;
+              return (
+                <button
+                  key={item.orderId}
+                  type="button"
+                  onClick={() => openIntervention(item)}
+                  className={clsx(
+                    "min-w-[196px] shrink-0 rounded-xl border bg-white/90 p-2.5 text-right transition hover:-translate-y-0.5 hover:shadow-md",
+                    meta.accent
+                  )}
+                  title={`${meta.label} — ${timeAgo(item.lastActivityAt)}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display text-xl leading-none text-ink">
+                      طاولة {num(item.tableNumber)}
+                    </span>
+                    <span className="rounded-full bg-ink/5 px-1.5 py-0.5 text-[9px] font-bold text-ink/45">
+                      #{num(item.orderNumber)}
+                    </span>
+                  </div>
+                  <span
+                    className={clsx(
+                      "mt-1.5 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold",
+                      meta.chip
+                    )}
+                  >
+                    <Icon className="h-2.5 w-2.5" />
+                    {meta.label}
+                  </span>
+                  <div className="mt-1.5 flex items-center justify-between text-[9px] text-ink/45">
+                    <span className="inline-flex items-center gap-1 font-semibold text-sumac">
+                      <Clock3 className="h-2.5 w-2.5" />
+                      {timeAgo(item.lastActivityAt)}
+                    </span>
+                    <span className="tabular-nums">{money(item.totalMinor)}</span>
+                  </div>
+                  {item.kinds.length > 1 ? (
+                    <span className="mt-1 block text-[8px] font-semibold text-ink/35">
+                      +{num(item.kinds.length - 1)} تنبيه آخر على الطلب
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
         <SummaryCard
