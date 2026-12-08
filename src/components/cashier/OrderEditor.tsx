@@ -23,49 +23,11 @@ import {
 } from "lucide-react";
 import type { CashierOrderDetail, EditableLine } from "@/modules/billing/types";
 import type { CategoryView } from "@/modules/catalog/types";
-import { formatTime, money, moneyWithCurrency, num } from "@/lib/money";
+import { editableSignature, toEditableLines } from "@/modules/billing/editable";
+import { finalTotalMinor, isDiscountValid } from "@/lib/tables";
+import { formatTime, fromMinor, money, moneyWithCurrency, num, toMinor } from "@/lib/money";
 import { QtyStepper, Sheet, StatusPill } from "@/components/ui";
 import { AddItemDialog } from "@/components/cashier/AddItemDialog";
-
-function toEditable(detail: CashierOrderDetail): EditableLine[] {
-  const items = detail.invoice?.items ?? [];
-  return items
-    .filter((item) => item.menuItemId)
-    .map((item) => ({
-      key: item.id,
-      menuItemId: item.menuItemId as string,
-      name: item.name,
-      imageUrl: null,
-      unitPriceMinor: item.unitPriceMinor,
-      quantity: item.quantity,
-      note: item.note ?? "",
-      source:
-        item.source === "CASHIER_ADDED"
-          ? "CASHIER_ADDED"
-          : item.source === "CUSTOMER_ADDED"
-            ? "CUSTOMER_ADDED"
-            : "CUSTOMER",
-      options: item.options.map((option) => ({
-        id: option.id,
-        optionId: option.optionId,
-        name: option.name,
-        groupName: option.groupName,
-        priceDeltaMinor: option.priceDeltaMinor
-      }))
-    }));
-}
-
-function signature(lines: EditableLine[], note: string) {
-  return JSON.stringify({
-    note,
-    items: lines.map((line) => ({
-      menuItemId: line.menuItemId,
-      quantity: line.quantity,
-      note: line.note,
-      options: line.options.map((option) => option.optionId).sort()
-    }))
-  });
-}
 
 export function OrderEditor({
   detail,
@@ -78,10 +40,17 @@ export function OrderEditor({
   onRefresh: () => Promise<void>;
   notify: (message: string, tone?: "ok" | "error") => void;
 }) {
-  const [lines, setLines] = useState<EditableLine[]>(() => toEditable(detail));
+  const [lines, setLines] = useState<EditableLine[]>(() => toEditableLines(detail));
   const [note, setNote] = useState(detail.invoice?.note ?? detail.order.note ?? "");
+  const [discountInput, setDiscountInput] = useState(() =>
+    fromMinor(detail.invoice?.discountMinor ?? 0).toString()
+  );
   const [baseline, setBaseline] = useState(() =>
-    signature(toEditable(detail), detail.invoice?.note ?? detail.order.note ?? "")
+    editableSignature(
+      toEditableLines(detail),
+      detail.invoice?.note ?? detail.order.note ?? "",
+      detail.invoice?.discountMinor ?? 0
+    )
   );
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<"confirm" | "deliver" | "pay" | "additions" | null>(null);
@@ -99,21 +68,29 @@ export function OrderEditor({
   const hasPendingAdditions = detail.order.pendingAdditionCount > 0;
 
   useEffect(() => {
-    const nextLines = toEditable(detail);
+    const nextLines = toEditableLines(detail);
     const nextNote = detail.invoice?.note ?? detail.order.note ?? "";
+    const nextDiscount = detail.invoice?.discountMinor ?? 0;
     setLines(nextLines);
     setNote(nextNote);
-    setBaseline(signature(nextLines, nextNote));
+    setDiscountInput(fromMinor(nextDiscount).toString());
+    setBaseline(editableSignature(nextLines, nextNote, nextDiscount));
     setEditingNote(null);
     setError(null);
   }, [detail.order.id, detail.order.status, detail.order.pendingAdditionCount, detail.invoice?.version]);
 
-  const currentSignature = signature(lines, note);
-  const dirty = !locked && currentSignature !== baseline;
   const subtotal = useMemo(
     () => lines.reduce((sum, line) => sum + line.unitPriceMinor * line.quantity, 0),
     [lines]
   );
+  const discountMinor = useMemo(() => {
+    const value = Number(discountInput.replace(",", "."));
+    return Number.isFinite(value) ? toMinor(Math.max(0, value)) : 0;
+  }, [discountInput]);
+  const discountInvalid = !isDiscountValid(subtotal, discountMinor);
+  const currentSignature = editableSignature(lines, note, discountMinor);
+  const dirty = !locked && currentSignature !== baseline;
+  const finalTotal = finalTotalMinor(subtotal, discountMinor);
   const edited =
     (detail.invoice?.version ?? 1) > 1 ||
     lines.some((line) => line.source === "CASHIER_ADDED" || line.source === "CUSTOMER_ADDED") ||
@@ -160,6 +137,12 @@ export function OrderEditor({
   }
 
   async function persist() {
+    if (discountInvalid) {
+      const message = "قيمة الخصم أكبر من المجموع الفرعي";
+      setError(message);
+      notify(message, "error");
+      return false;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -168,6 +151,7 @@ export function OrderEditor({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           note,
+          discountMinor,
           items: lines.map((line) => ({
             menuItemId: line.menuItemId,
             quantity: line.quantity,
@@ -266,6 +250,12 @@ export function OrderEditor({
 
   async function payOrder() {
     if (busy) return;
+    if (discountInvalid) {
+      const message = "قيمة الخصم أكبر من المجموع الفرعي";
+      setError(message);
+      notify(message, "error");
+      return;
+    }
     setBusy("pay");
     setError(null);
     try {
@@ -276,7 +266,7 @@ export function OrderEditor({
       const response = await fetch(`/api/cashier/orders/${detail.order.id}/pay`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ method: paymentMethod })
+        body: JSON.stringify({ method: paymentMethod, discountMinor })
       });
       const payload = (await response.json()) as { ok: boolean; error?: string };
       if (!response.ok || !payload.ok) throw new Error(payload.error ?? "تعذّر تسجيل الدفع");
@@ -581,13 +571,64 @@ export function OrderEditor({
             <span>المجموع الفرعي</span>
             <span className="tabular-nums">{moneyWithCurrency(subtotal)}</span>
           </div>
+          <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+            <span className={clsx("shrink-0", discountMinor > 0 ? "text-sumac" : "text-ink/55")}>
+              الخصم
+            </span>
+            {locked ? (
+              <span className={clsx("tabular-nums", discountMinor > 0 ? "text-sumac" : "text-ink/40")}>
+                {discountMinor > 0 ? `− ${moneyWithCurrency(discountMinor)}` : "بدون خصم"}
+              </span>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <div className="relative">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={discountInput}
+                    onChange={(event) =>
+                      setDiscountInput(event.target.value.replace(/[^\d.,]/g, "").slice(0, 9))
+                    }
+                    onFocus={(event) => event.currentTarget.select()}
+                    aria-label="قيمة الخصم بالشيكل"
+                    className={clsx(
+                      "field w-24 py-1.5 pl-7 text-left text-xs tabular-nums",
+                      discountInvalid && "border-sumac text-sumac"
+                    )}
+                  />
+                  <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-ink/35">
+                    ₪
+                  </span>
+                </div>
+                {[0, 5, 10].map((percent) => (
+                  <button
+                    key={percent}
+                    type="button"
+                    onClick={() =>
+                      setDiscountInput(
+                        percent === 0 ? "0" : fromMinor(Math.round((subtotal * percent) / 100)).toString()
+                      )
+                    }
+                    className="rounded-lg border border-ink/12 px-2 py-1.5 text-[10px] font-semibold text-ink/55 transition hover:border-ink/30 hover:text-ink"
+                  >
+                    {percent === 0 ? "مسح" : `${num(percent)}%`}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {discountInvalid ? (
+            <p className="mt-1 text-[10px] font-semibold text-sumac">
+              قيمة الخصم أكبر من المجموع الفرعي — عدّلها للمتابعة.
+            </p>
+          ) : null}
           <div className="mt-2 flex items-end justify-between border-t border-dashed border-ink/15 pt-3">
             <div>
               <p className="text-sm font-bold">الإجمالي النهائي</p>
               <p className="text-[10px] text-ink/40">شامل ضريبة القيمة المضافة</p>
             </div>
             <p className="font-display text-3xl tabular-nums text-ink">
-              {moneyWithCurrency(subtotal)}
+              {moneyWithCurrency(finalTotal)}
             </p>
           </div>
         </div>
@@ -647,7 +688,7 @@ export function OrderEditor({
               <button
                 type="button"
                 onClick={persist}
-                disabled={!dirty || saving || busy !== null}
+                disabled={!dirty || saving || busy !== null || discountInvalid}
                 className="btn-ghost btn-sm"
               >
                 {saving ? "جارٍ الحفظ…" : "حفظ التعديلات"}
@@ -658,7 +699,7 @@ export function OrderEditor({
               <button
                 type="button"
                 onClick={() => setDialog("confirm")}
-                disabled={saving || busy !== null || lines.length === 0}
+                disabled={saving || busy !== null || lines.length === 0 || discountInvalid}
                 className="btn-saffron btn-sm"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" /> تأكيد الطلب
@@ -690,7 +731,7 @@ export function OrderEditor({
                 <button
                   type="button"
                   onClick={() => setDialog("pay")}
-                  disabled={saving || busy !== null || hasPendingAdditions}
+                  disabled={saving || busy !== null || hasPendingAdditions || discountInvalid}
                   title={hasPendingAdditions ? "أكّد إضافات الزبون قبل الدفع" : undefined}
                   className="btn-saffron btn-sm"
                 >
@@ -734,7 +775,7 @@ export function OrderEditor({
           <div className="flex items-center justify-between rounded-2xl bg-ink px-4 py-3 text-toum">
             <span className="text-xs text-toum/55">الإجمالي المعتمد</span>
             <span className="font-display text-2xl text-saffron tabular-nums">
-              {moneyWithCurrency(subtotal)}
+              {moneyWithCurrency(finalTotal)}
             </span>
           </div>
           <div className="flex items-start gap-2 rounded-xl bg-saffron/10 px-3 py-2.5 text-[11px] leading-relaxed text-ink/65">
@@ -797,7 +838,7 @@ export function OrderEditor({
             <button
               type="button"
               onClick={payOrder}
-              disabled={busy !== null}
+              disabled={busy !== null || discountInvalid}
               className="btn-saffron flex-1"
             >
               {busy === "pay" ? "جارٍ التسجيل…" : "تأكيد الدفع"}
@@ -806,11 +847,23 @@ export function OrderEditor({
         }
       >
         <div className="space-y-4 px-5 py-5">
-          <div className="flex items-center justify-between rounded-2xl bg-ink px-4 py-3 text-toum">
-            <span className="text-xs text-toum/55">المبلغ المطلوب</span>
-            <span className="font-display text-2xl text-saffron tabular-nums">
-              {moneyWithCurrency(subtotal)}
-            </span>
+          <div className="rounded-2xl bg-ink px-4 py-3 text-toum">
+            <div className="flex items-center justify-between text-[11px] text-toum/55">
+              <span>المجموع الفرعي</span>
+              <span className="tabular-nums">{moneyWithCurrency(subtotal)}</span>
+            </div>
+            {discountMinor > 0 ? (
+              <div className="mt-1 flex items-center justify-between text-[11px] text-saffron">
+                <span>الخصم</span>
+                <span className="tabular-nums">− {moneyWithCurrency(discountMinor)}</span>
+              </div>
+            ) : null}
+            <div className="mt-2 flex items-center justify-between border-t border-toum/10 pt-2">
+              <span className="text-xs text-toum/55">المبلغ المطلوب</span>
+              <span className="font-display text-2xl text-saffron tabular-nums">
+                {moneyWithCurrency(finalTotal)}
+              </span>
+            </div>
           </div>
           <div>
             <p className="mb-2 text-xs font-bold">طريقة الدفع</p>

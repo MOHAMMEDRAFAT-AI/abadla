@@ -8,6 +8,7 @@ export const dynamic = "force-dynamic";
 
 const schema = z.object({
   note: z.string().max(500).nullable().optional(),
+  discountMinor: z.number().int().min(0).optional(),
   items: z
     .array(
       z.object({

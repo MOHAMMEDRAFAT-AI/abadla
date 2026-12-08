@@ -144,14 +144,14 @@ async function main() {
 
   const cashierUser = await db.user.findUnique({ where: { email: "cashier@alabdaleh.sa" } });
 
-  for (let n = 1; n <= 14; n += 1) {
+  for (let n = 1; n <= 25; n += 1) {
     await db.diningTable.upsert({
       where: { branchId_number: { branchId: branch.id, number: n } },
       update: { isActive: true },
       create: {
         branchId: branch.id,
         number: n,
-        label: n <= 8 ? "صالة" : "طاولة عائلية"
+        label: n <= 12 ? "صالة" : n <= 20 ? "طاولة عائلية" : "طاولة مميزة"
       }
     });
   }
@@ -312,6 +312,10 @@ async function main() {
   }
 
   // طلب توصيل تجريبي مدفوع مسبقاً عبر جوّال باي
+  const first =
+    allItems.find((item) => item.name === "فرشوحة دبل عادي") ?? allItems[0];
+  const second =
+    allItems.find((item) => item.name === "صحن شيبس كبير") ?? allItems[1];
   if (first && second) {
     seq += 1;
     const deliveryLines = [
@@ -381,6 +385,8 @@ async function main() {
         invoiceId: deliveryInvoice.id,
         method: "JAWWAL_PAY",
         provider: "JAWWAL_PAY",
+        subtotalMinor: deliveryTotal,
+        discountMinor: 0,
         amountMinor: deliveryTotal,
         status: "COMPLETED",
         reference: `SEED-JP-${seq}`,

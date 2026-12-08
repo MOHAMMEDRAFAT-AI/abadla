@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
 import { DELIVERY_STATUS, EDITABLE_ORDER_STATUSES, ORDER_CHANNEL, ORDER_STATUS, PAYMENT_STATUS } from "@/lib/constants";
+import { isDiscountValid } from "@/lib/tables";
 import { priceLines, type CreateOrderItemInput } from "@/modules/ordering/service";
 import type { SessionUser } from "@/lib/auth";
 import type { CashierOrderDetail, CashierOrderSummary } from "./types";
@@ -14,7 +15,11 @@ export async function getQueue(branchId: string, status?: string): Promise<Cashi
       branchId,
       OR: [
         { channel: ORDER_CHANNEL.DINE_IN },
-        { channel: ORDER_CHANNEL.DELIVERY, paymentStatus: PAYMENT_STATUS.PAID }
+        // طلبات التوصيل المدفوعة، وأي طلب توصيل أنشأه الكاشير من نقطة البيع (غير مدفوع بعد)
+        {
+          channel: ORDER_CHANNEL.DELIVERY,
+          OR: [{ paymentStatus: PAYMENT_STATUS.PAID }, { createdByUserId: { not: null } }]
+        }
       ],
       ...(status
         ? { status }
@@ -28,7 +33,19 @@ export async function getQueue(branchId: string, status?: string): Promise<Cashi
     include: {
       table: true,
       items: { include: { options: true }, orderBy: { id: "asc" } },
-      invoice: { select: { totalMinor: true, version: true, _count: { select: { items: true } } } }
+      invoice: {
+        select: {
+          totalMinor: true,
+          version: true,
+          _count: { select: { items: true } },
+          payments: {
+            where: { status: "COMPLETED" },
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            select: { provider: true, method: true }
+          }
+        }
+      }
     }
   });
 
@@ -38,6 +55,7 @@ export async function getQueue(branchId: string, status?: string): Promise<Cashi
     tableNumber: order.table?.number ?? null,
     channel: order.channel,
     paymentStatus: order.paymentStatus,
+    paymentProvider: order.invoice?.payments[0]?.provider ?? null,
     deliveryName: order.deliveryName,
     deliveryPhone: order.deliveryPhone,
     deliveryAddress: order.deliveryAddress,
@@ -132,6 +150,7 @@ export async function getCashierOrder(branchId: string, orderId: string): Promis
           id: order.invoice.id,
           status: order.invoice.status,
           subtotalMinor: order.invoice.subtotalMinor,
+          discountMinor: order.invoice.discountMinor,
           totalMinor: order.invoice.totalMinor,
           note: order.invoice.note,
           version: order.invoice.version,
@@ -170,7 +189,7 @@ export async function updateInvoice(
   branchId: string,
   orderId: string,
   actor: SessionUser,
-  input: { items: (CreateOrderItemInput & { source?: string })[]; note?: string | null }
+  input: { items: (CreateOrderItemInput & { source?: string })[]; note?: string | null; discountMinor?: number }
 ) {
   // نقرأ الطلب الأصلي لحفظ أسعار الزبون وقت الطلب (لقطات الأسعار)
   const originalOrder = await db.order.findFirst({
@@ -220,6 +239,12 @@ export async function updateInvoice(
       throw new AppError("الفاتورة مدفوعة ومقفلة ولا يمكن تعديلها", 409, "INVOICE_LOCKED");
     }
 
+    const discountMinor = input.discountMinor ?? current.invoice.discountMinor;
+    if (!isDiscountValid(subtotal, discountMinor)) {
+      throw new AppError("قيمة الخصم غير صالحة أو تتجاوز المجموع الفرعي", 422, "BAD_DISCOUNT");
+    }
+    const totalMinor = subtotal - discountMinor;
+
     // تحديد أي البنود أصلية من الزبون وأيها أضافها الكاشير
     const originalKeys = new Map<string, number>();
     for (const item of current.items) {
@@ -253,7 +278,8 @@ export async function updateInvoice(
       where: { id: current.invoice.id, lockedAt: null },
       data: {
         subtotalMinor: subtotal,
-        totalMinor: subtotal - current.invoice.discountMinor,
+        discountMinor,
+        totalMinor,
         note,
         version: { increment: 1 }
       }
@@ -304,7 +330,8 @@ export async function updateInvoice(
         actorUserId: actor.id,
         action: "ITEMS_UPDATED",
         payloadJson: JSON.stringify({
-          totalMinor: subtotal,
+          totalMinor,
+          discountMinor,
           items: lines.map((l) => ({
             name: l.name,
             quantity: l.quantity,
@@ -320,8 +347,11 @@ export async function updateInvoice(
         entityType: "Invoice",
         entityId: updated.id,
         action: "INVOICE_UPDATED",
-        beforeJson: JSON.stringify({ totalMinor: current.invoice.totalMinor }),
-        afterJson: JSON.stringify({ totalMinor: subtotal })
+        beforeJson: JSON.stringify({
+          totalMinor: current.invoice.totalMinor,
+          discountMinor: current.invoice.discountMinor
+        }),
+        afterJson: JSON.stringify({ totalMinor, discountMinor })
       }
     });
 
@@ -497,7 +527,8 @@ export async function markOrderPaid(
   branchId: string,
   orderId: string,
   actor: SessionUser,
-  method: "CASH" | "CARD" = "CASH"
+  method: "CASH" | "CARD" = "CASH",
+  options?: { discountMinor?: number }
 ) {
   return db.$transaction(async (tx) => {
     const order = await tx.order.findFirst({
@@ -520,11 +551,19 @@ export async function markOrderPaid(
       );
     }
 
+    const subtotalMinor = order.invoice.subtotalMinor;
+    const discountMinor = options?.discountMinor ?? order.invoice.discountMinor;
+    if (!isDiscountValid(subtotalMinor, discountMinor)) {
+      throw new AppError("قيمة الخصم غير صالحة أو تتجاوز المجموع الفرعي", 422, "BAD_DISCOUNT");
+    }
+    const totalMinor = subtotalMinor - discountMinor;
+
     const now = new Date();
     const changed = await tx.order.updateMany({
       where: { id: orderId, status: order.status },
       data: {
         status: ORDER_STATUS.PAID,
+        paymentStatus: PAYMENT_STATUS.PAID,
         paidAt: now,
         paidByUserId: actor.id
       }
@@ -537,6 +576,9 @@ export async function markOrderPaid(
       where: { id: order.invoice.id },
       data: {
         status: "ISSUED",
+        subtotalMinor,
+        discountMinor,
+        totalMinor,
         issuedAt: order.invoice.issuedAt ?? now,
         confirmedByUserId: order.invoice.confirmedByUserId ?? actor.id,
         lockedAt: now,
@@ -548,8 +590,12 @@ export async function markOrderPaid(
       data: {
         invoiceId: order.invoice.id,
         method,
-        amountMinor: order.invoice.totalMinor,
-        status: "COMPLETED"
+        provider: method,
+        subtotalMinor,
+        discountMinor,
+        amountMinor: totalMinor,
+        status: "COMPLETED",
+        actorUserId: actor.id
       }
     });
 
@@ -559,7 +605,9 @@ export async function markOrderPaid(
         actorUserId: actor.id,
         action: "PAID",
         payloadJson: JSON.stringify({
-          totalMinor: order.invoice.totalMinor,
+          subtotalMinor,
+          discountMinor,
+          totalMinor,
           method,
           paidBy: actor.name
         })
@@ -575,12 +623,20 @@ export async function markOrderPaid(
         beforeJson: JSON.stringify({ status: order.status }),
         afterJson: JSON.stringify({
           status: ORDER_STATUS.PAID,
-          totalMinor: order.invoice.totalMinor
+          subtotalMinor,
+          discountMinor,
+          totalMinor,
+          method
         })
       }
     });
 
-    return { paidAt: now.toISOString(), totalMinor: order.invoice.totalMinor };
+    return {
+      paidAt: now.toISOString(),
+      subtotalMinor,
+      discountMinor,
+      totalMinor
+    };
   });
 }
 
@@ -632,7 +688,19 @@ export async function getDeliveryQueue(branchId: string, deliveryStatus?: string
     include: {
       table: true,
       items: { include: { options: true }, orderBy: { id: "asc" } },
-      invoice: { select: { totalMinor: true, version: true, _count: { select: { items: true } } } }
+      invoice: {
+        select: {
+          totalMinor: true,
+          version: true,
+          _count: { select: { items: true } },
+          payments: {
+            where: { status: "COMPLETED" },
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            select: { provider: true, method: true }
+          }
+        }
+      }
     }
   });
 
@@ -642,6 +710,7 @@ export async function getDeliveryQueue(branchId: string, deliveryStatus?: string
     tableNumber: order.table?.number ?? null,
     channel: order.channel,
     paymentStatus: order.paymentStatus,
+    paymentProvider: order.invoice?.payments[0]?.provider ?? null,
     deliveryName: order.deliveryName,
     deliveryPhone: order.deliveryPhone,
     deliveryAddress: order.deliveryAddress,
@@ -774,7 +843,10 @@ export async function getDashboardStats(branchId: string) {
         status: ORDER_STATUS.PENDING,
         OR: [
           { channel: ORDER_CHANNEL.DINE_IN },
-          { channel: ORDER_CHANNEL.DELIVERY, paymentStatus: PAYMENT_STATUS.PAID }
+          {
+            channel: ORDER_CHANNEL.DELIVERY,
+            OR: [{ paymentStatus: PAYMENT_STATUS.PAID }, { createdByUserId: { not: null } }]
+          }
         ]
       }
     }),

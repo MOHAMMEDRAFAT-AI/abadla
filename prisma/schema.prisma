@@ -52,6 +52,8 @@ model User {
   confirmedInvoices Invoice[]    @relation("InvoiceConfirmedBy")
   deliveredOrders  Order[]       @relation("OrderDeliveredBy")
   paidOrders       Order[]       @relation("OrderPaidBy")
+  createdOrders    Order[]       @relation("OrderCreatedBy")
+  payments         Payment[]     @relation("PaymentActor")
   invoiceEdits     InvoiceEdit[]
   auditLogs        AuditLog[]
 }
@@ -263,6 +265,8 @@ model Order {
   deliveredByUserId String?
   paidAt         DateTime?
   paidByUserId   String?
+  // من أنشأ الطلب (كاشير نقطة البيع) — null للطلبات القادمة من الموقع
+  createdByUserId String?
   // عدد بنود الإضافة التي أرسلها الزبون ولم يؤكدها الكاشير بعد
   pendingAdditionCount Int @default(0)
   pendingAdditionAt    DateTime?
@@ -272,6 +276,7 @@ model Order {
   customer    Customer?    @relation(fields: [customerId], references: [id])
   deliveredBy User?        @relation("OrderDeliveredBy", fields: [deliveredByUserId], references: [id])
   paidBy      User?        @relation("OrderPaidBy", fields: [paidByUserId], references: [id])
+  createdBy   User?        @relation("OrderCreatedBy", fields: [createdByUserId], references: [id])
   items       OrderItem[]
   invoice     Invoice?
 
@@ -279,6 +284,7 @@ model Order {
   @@index([branchId, status, createdAt])
   @@index([branchId, channel, deliveryStatus])
   @@index([branchId, dateKey])
+  @@index([createdByUserId])
 }
 
 model OrderItem {
@@ -392,15 +398,21 @@ model Payment {
   method      String   // CASH | CARD | JAWWAL_PAY
   provider    String   @default("CASH") // CASH | CARD | JAWWAL_PAY
   amountMinor Int
+  // لقطة مالية وقت الدفع — الإجمالي قبل الخصم، الخصم، والمبلغ النهائي (amountMinor)
+  subtotalMinor Int    @default(0)
+  discountMinor Int    @default(0)
   status      String   @default("COMPLETED")
   reference   String?
   externalRef String?
   rawResponse String?
+  actorUserId String?
   createdAt   DateTime @default(now())
 
   invoice Invoice @relation(fields: [invoiceId], references: [id])
+  actor   User?   @relation("PaymentActor", fields: [actorUserId], references: [id])
 
   @@index([invoiceId])
+  @@index([actorUserId])
 }
 
 // ───────────────────────────── التشغيل ─────────────────────────────

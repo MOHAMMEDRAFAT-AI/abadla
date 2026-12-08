@@ -4,6 +4,7 @@ export type CashierOrderSummary = {
   tableNumber: number | null;
   channel: string;
   paymentStatus: string;
+  paymentProvider: string | null;
   deliveryName: string | null;
   deliveryPhone: string | null;
   deliveryAddress: string | null;
@@ -68,6 +69,7 @@ export type CashierOrderDetail = {
     id: string;
     status: string;
     subtotalMinor: number;
+    discountMinor: number;
     totalMinor: number;
     note: string | null;
     version: number;

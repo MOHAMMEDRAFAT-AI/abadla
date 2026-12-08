@@ -1,12 +1,14 @@
 import "server-only";
 import { randomBytes, randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { AppError } from "@/lib/http";
 import { CUSTOMER_ADDITION_STATUSES, DELIVERY_STATUS, ORDER_CHANNEL, ORDER_STATUS, PAYMENT_STATUS } from "@/lib/constants";
 import { validateTablePin } from "@/lib/table-pin";
+import { isDiscountValid } from "@/lib/tables";
 import { initiateJawwalPayment } from "@/modules/payments/service";
-import { getDefaultBranch } from "@/lib/branch";
+import type { SessionUser } from "@/lib/auth";
 import type { PublicOrderView } from "./types";
 
 export type { PublicOrderView } from "./types";
@@ -28,6 +30,33 @@ export type CreateOrderInput = {
   note?: string;
   items: CreateOrderItemInput[];
   origin?: string;
+};
+
+/** إنشاء طلب من نقطة بيع الكاشير — بدون رمز طاولة الجمهور. */
+export type CreateCashierOrderInput = {
+  channel?: "DINE_IN" | "DELIVERY";
+  tableId?: string;
+  deliveryName?: string;
+  deliveryPhone?: string;
+  deliveryAddress?: string;
+  note?: string;
+  items: CreateOrderItemInput[];
+  discountMinor?: number;
+  /** اعتماد الفاتورة مباشرة بدل ترك الطلب بانتظار التأكيد */
+  confirm?: boolean;
+  idempotencyKey?: string;
+};
+
+export type CreatedCashierOrder = {
+  id: string;
+  orderNumber: number;
+  status: string;
+  channel: string;
+  totalMinor: number;
+  discountMinor: number;
+  subtotalMinor: number;
+  publicToken: string;
+  createdAt: string;
 };
 
 type PricedOption = {
@@ -159,6 +188,46 @@ function riyadhDateKey(date = new Date()) {
   }).format(date);
 }
 
+/**
+ * قفل استشاري على مستوى المعاملة لكل طاولة.
+ * يمنع نافذتين من فتح طلبين متزامنين لنفس الطاولة قبل أن يصل قيد الفهرس الفريد.
+ * PostgreSQL فقط (بيئة الإنتاج) — نتجاوز القفل في قواعد البيانات المحلية القديمة.
+ */
+async function lockTableForOrder(tx: Prisma.TransactionClient, tableId: string) {
+  if (!process.env.DATABASE_URL?.startsWith("postgres")) return;
+  await tx.$queryRawUnsafe(
+    "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
+    `order-table:${tableId}`
+  );
+}
+
+function uniqueTarget(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error &&
+    "code" in error &&
+    (error as { code?: string }).code === "P2002"
+  ) {
+    const target = (error as { meta?: { target?: string[] | string } }).meta?.target;
+    return Array.isArray(target) ? target.join(",") : String(target ?? "");
+  }
+  return "";
+}
+
+function tableOccupiedError() {
+  return new AppError(
+    "هذه الطاولة مشغولة حالياً بطلب مفتوح — افتح الطلب القائم بدل إنشاء طلب جديد",
+    409,
+    "TABLE_OCCUPIED"
+  );
+}
+
+function validateDiscount(subtotalMinor: number, discountMinor: number) {
+  if (!isDiscountValid(subtotalMinor, discountMinor)) {
+    throw new AppError("قيمة الخصم غير صالحة أو تتجاوز المجموع الفرعي", 422, "BAD_DISCOUNT");
+  }
+}
+
 export type CreatedOrder = {
   id: string;
   orderNumber: number;
@@ -253,6 +322,7 @@ export async function createOrder(
   try {
     const order = await db.$transaction(async (tx) => {
       if (channel === ORDER_CHANNEL.DINE_IN && table) {
+        await lockTableForOrder(tx, table.id);
         const occupied = await tx.order.findFirst({
           where: {
             tableId: table.id,
@@ -385,6 +455,8 @@ export async function createOrder(
       deliveryPin: channel === ORDER_CHANNEL.DELIVERY ? deliveryPin : null
     };
   } catch (error: unknown) {
+    const target = uniqueTarget(error);
+    if (target.includes("tableId")) throw tableOccupiedError();
     // تسابق ضغطتين متتاليتين: نُعيد الطلب الموجود بدل إنشاء نسخة ثانية
     if (typeof error === "object" && error && "code" in error && error.code === "P2002") {
       const raced = await db.order.findUnique({
@@ -402,6 +474,232 @@ export async function createOrder(
         };
       }
     }
+    throw error;
+  }
+}
+
+/**
+ * إنشاء طلب من نقطة بيع الكاشير.
+ * يعيد استخدام نفس Order/OrderItem/Invoice/InvoiceItem والأسعار المحسوبة على الخادم،
+ * لكنه لا يطلب رمز طاولة الجمهور ولا يبدأ دفعاً إلكترونياً لطلبات التوصيل.
+ */
+export async function createCashierOrder(
+  branchId: string,
+  actor: SessionUser,
+  input: CreateCashierOrderInput
+): Promise<CreatedCashierOrder> {
+  const key = input.idempotencyKey?.trim();
+  if (key && (key.length < 8 || key.length > 120)) {
+    throw new AppError("مفتاح الطلب غير صالح", 422, "BAD_IDEMPOTENCY");
+  }
+  const idempotencyKey = key || `pos-${randomBytes(16).toString("hex")}`;
+
+  const existing = await db.order.findUnique({
+    where: { idempotencyKey },
+    include: { invoice: true }
+  });
+  if (existing) {
+    if (existing.branchId !== branchId) {
+      throw new AppError("مفتاح الطلب مستخدم في فرع آخر", 409, "BAD_IDEMPOTENCY");
+    }
+    return {
+      id: existing.id,
+      orderNumber: existing.orderNumber,
+      status: existing.status,
+      channel: existing.channel,
+      totalMinor: existing.invoice?.totalMinor ?? 0,
+      discountMinor: existing.invoice?.discountMinor ?? 0,
+      subtotalMinor: existing.invoice?.subtotalMinor ?? 0,
+      publicToken: existing.publicToken,
+      createdAt: existing.createdAt.toISOString()
+    };
+  }
+
+  const channel = input.channel === ORDER_CHANNEL.DELIVERY ? ORDER_CHANNEL.DELIVERY : ORDER_CHANNEL.DINE_IN;
+  let table: { id: string; number: number } | null = null;
+  let deliveryName: string | null = null;
+  let deliveryPhone: string | null = null;
+  let deliveryAddress: string | null = null;
+
+  if (channel === ORDER_CHANNEL.DINE_IN) {
+    const found = input.tableId
+      ? await db.diningTable.findFirst({ where: { id: input.tableId, branchId, isActive: true } })
+      : null;
+    if (!found) throw new AppError("رقم الطاولة غير صالح", 422, "BAD_TABLE");
+    table = found;
+  } else {
+    deliveryName = input.deliveryName?.trim().slice(0, 120) ?? "";
+    deliveryPhone = input.deliveryPhone?.trim().slice(0, 40) ?? "";
+    deliveryAddress = input.deliveryAddress?.trim().slice(0, 300) ?? "";
+    if (deliveryName.length < 2 || deliveryPhone.length < 6 || deliveryAddress.length < 5) {
+      throw new AppError("بيانات التوصيل غير مكتملة", 422, "BAD_DELIVERY_INFO");
+    }
+  }
+
+  const lines = await priceLines(branchId, input.items);
+  const subtotalMinor = lines.reduce((sum, line) => sum + line.lineTotalMinor, 0);
+  const discountMinor = input.discountMinor ?? 0;
+  validateDiscount(subtotalMinor, discountMinor);
+  const totalMinor = subtotalMinor - discountMinor;
+  const note = input.note?.trim().slice(0, 500) || null;
+  const publicToken = randomBytes(18).toString("base64url");
+  const dateKey = riyadhDateKey();
+  const confirm = input.confirm === true;
+  const now = new Date();
+
+  try {
+    const order = await db.$transaction(
+      async (tx) => {
+        if (channel === ORDER_CHANNEL.DINE_IN && table) {
+          await lockTableForOrder(tx, table.id);
+          const occupied = await tx.order.findFirst({
+            where: {
+              tableId: table.id,
+              channel: ORDER_CHANNEL.DINE_IN,
+              status: { not: ORDER_STATUS.PAID }
+            },
+            select: { id: true }
+          });
+          if (occupied) throw tableOccupiedError();
+        }
+
+        const sequence = await tx.orderSequence.upsert({
+          where: { branchId_dateKey: { branchId, dateKey } },
+          create: { branchId, dateKey, lastNumber: 1 },
+          update: { lastNumber: { increment: 1 } }
+        });
+        const orderNumber = sequence.lastNumber;
+
+        const created = await tx.order.create({
+          data: {
+            orderNumber,
+            dateKey,
+            branchId,
+            tableId: table?.id ?? null,
+            // طلب الكاشير لا يحمل رمز طاولة الجمهور
+            tablePinHash: null,
+            createdByUserId: actor.id,
+            channel,
+            paymentStatus: PAYMENT_STATUS.UNPAID,
+            deliveryName,
+            deliveryPhone,
+            deliveryAddress,
+            deliveryStatus: channel === ORDER_CHANNEL.DELIVERY ? DELIVERY_STATUS.PENDING : null,
+            status: confirm ? ORDER_STATUS.CONFIRMED : ORDER_STATUS.PENDING,
+            confirmedAt: confirm ? now : null,
+            note,
+            publicToken,
+            idempotencyKey,
+            items: {
+              create: lines.map((line) => ({
+                menuItemId: line.menuItemId,
+                nameSnapshot: line.name,
+                unitPriceMinor: line.unitPriceMinor,
+                quantity: line.quantity,
+                note: line.note,
+                lineTotalMinor: line.lineTotalMinor,
+                options: {
+                  create: line.options.map((option) => ({
+                    optionId: option.optionId,
+                    groupNameSnapshot: option.groupName,
+                    nameSnapshot: option.name,
+                    priceDeltaMinor: option.priceDeltaMinor
+                  }))
+                }
+              }))
+            }
+          }
+        });
+
+        const invoice = await tx.invoice.create({
+          data: {
+            orderId: created.id,
+            branchId,
+            invoiceNumber: orderNumber,
+            dateKey,
+            status: confirm ? "ISSUED" : "DRAFT",
+            subtotalMinor,
+            discountMinor,
+            totalMinor,
+            note,
+            issuedAt: confirm ? now : null,
+            confirmedByUserId: confirm ? actor.id : null,
+            items: {
+              create: lines.map((line, index) => ({
+                menuItemId: line.menuItemId,
+                nameSnapshot: line.name,
+                unitPriceMinor: line.unitPriceMinor,
+                quantity: line.quantity,
+                note: line.note,
+                lineTotalMinor: line.lineTotalMinor,
+                source: "CASHIER_ADDED",
+                sortOrder: index,
+                options: {
+                  create: line.options.map((option) => ({
+                    optionId: option.optionId,
+                    groupNameSnapshot: option.groupName,
+                    nameSnapshot: option.name,
+                    priceDeltaMinor: option.priceDeltaMinor
+                  }))
+                }
+              }))
+            }
+          }
+        });
+
+        await tx.auditLog.create({
+          data: {
+            actorUserId: actor.id,
+            entityType: "Order",
+            entityId: created.id,
+            action: "ORDER_CREATED",
+            afterJson: JSON.stringify({
+              orderNumber,
+              channel,
+              table: table?.number ?? null,
+              subtotalMinor,
+              discountMinor,
+              totalMinor,
+              source: "CASHIER_POS",
+              confirmed: confirm
+            })
+          }
+        });
+
+        if (confirm) {
+          await tx.invoiceEdit.create({
+            data: {
+              invoiceId: invoice.id,
+              actorUserId: actor.id,
+              action: "CONFIRMED",
+              payloadJson: JSON.stringify({
+                totalMinor,
+                discountMinor,
+                confirmedBy: actor.name,
+                source: "CASHIER_POS"
+              })
+            }
+          });
+        }
+
+        return created;
+      },
+      { maxWait: 5000, timeout: 20000 }
+    );
+
+    return {
+      id: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
+      channel: order.channel,
+      totalMinor,
+      discountMinor,
+      subtotalMinor,
+      publicToken: order.publicToken,
+      createdAt: order.createdAt.toISOString()
+    };
+  } catch (error: unknown) {
+    if (uniqueTarget(error).includes("tableId")) throw tableOccupiedError();
     throw error;
   }
 }

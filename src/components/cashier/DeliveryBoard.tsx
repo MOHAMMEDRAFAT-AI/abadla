@@ -297,7 +297,14 @@ export function DeliveryBoard({ initialOrders }: { initialOrders: CashierOrderSu
                           #{num(order.orderNumber)}
                         </span>
                         <span className="inline-flex items-center gap-1 rounded-full bg-parsley/12 px-2 py-0.5 text-[10px] font-bold text-parsley">
-                          <Banknote className="h-3 w-3" /> مدفوع · جوّال باي
+                          <Banknote className="h-3 w-3" /> مدفوع ·{" "}
+                          {order.paymentProvider === "JAWWAL_PAY"
+                            ? "جوّال باي"
+                            : order.paymentProvider === "CARD"
+                              ? "بطاقة"
+                              : order.paymentProvider === "CASH"
+                                ? "نقداً"
+                                : "إلكتروني"}
                         </span>
                       </div>
                       <p className="mt-0.5 flex items-center gap-1 text-[11px] text-ink/40">
