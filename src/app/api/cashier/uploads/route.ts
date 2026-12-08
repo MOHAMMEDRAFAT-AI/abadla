@@ -1,6 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { db } from "@/lib/db";
 import { requirePermission } from "@/lib/auth";
 import { PERMISSIONS } from "@/lib/constants";
 import { AppError, handleError, ok } from "@/lib/http";
@@ -37,13 +35,18 @@ export async function POST(request: Request) {
       throw new AppError("صيغة الصورة غير مدعومة (JPG أو PNG أو WEBP أو GIF)", 422, "BAD_TYPE");
     }
 
-    const directory = path.join(process.cwd(), "public", "uploads");
-    await mkdir(directory, { recursive: true });
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const image = await db.uploadedImage.create({
+      data: {
+        filename: (file.name || `image.${extension}`).slice(0, 200),
+        mimeType: file.type,
+        size: buffer.byteLength,
+        data: buffer
+      },
+      select: { id: true }
+    });
 
-    const filename = `${Date.now()}-${randomUUID()}.${extension}`;
-    await writeFile(path.join(directory, filename), Buffer.from(await file.arrayBuffer()));
-
-    return ok({ url: `/uploads/${filename}` }, { status: 201 });
+    return ok({ url: `/api/uploads/${image.id}` }, { status: 201 });
   } catch (error) {
     return handleError(error);
   }

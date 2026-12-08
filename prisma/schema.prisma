@@ -453,3 +453,16 @@ model AppSetting {
 
   @@unique([key, branchId])
 }
+
+// صور الأصناف المرفوعة من لوحة الكاشير — تُخزَّن في قاعدة البيانات
+// لأن نظام ملفات Vercel غير دائم ولا يسمح بالكتابة في الإنتاج.
+model UploadedImage {
+  id        String   @id @default(cuid())
+  filename  String
+  mimeType  String
+  size      Int
+  data      Bytes
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
